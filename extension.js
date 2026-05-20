@@ -1190,7 +1190,7 @@ const MAX_BACKFILL_DAYS = 730;
 const OURA_FETCH_CHUNK_DAYS = 30;
 const HEARTBEAT_STALE_MS = 6 * 60 * 1000;
 const SYNC_TICK_MS = 60 * 1000;
-const SUMMARY_LAYOUT_VERSION = 4;
+const SUMMARY_LAYOUT_VERSION = 5;
 const ROAM_MUTATION_WINDOW_MS = 60_000;
 const ROAM_MUTATION_LIMIT = 1500;
 const ROAM_MUTATION_HEADROOM = 100;
@@ -1290,6 +1290,7 @@ const runtime = {
   dnpObserverTimer: null,
   lastDnpAutoSyncAt: 0,
   lastSyncAt: null,
+  reactRoots: new Map(),
 };
 
 const BASELINE_DELTA_THRESHOLDS = {
@@ -1310,7 +1311,7 @@ const CHIP_BASELINE_KEYS = {
   Steps: "steps",
 };
 
-const BUNDLED_EXTENSION_CSS = "/* Oura Ring → Roam — bundled styles\n * Loaded by Roam Depot's developer-mode URL loader.\n * Targets:\n *   1. Score tier classes emitted by the extension on score blocks\n *      (#.oura-score-optimal | -good | -fair | -pay-attention)\n *   2. Free `[data-page-links*='\"Oura Ring\"']` selector that Roam adds\n *      automatically to every block whose tree references the Oura Ring page\n */\n\n/* --- 1. Hide the visible #.oura-* marker tag pills ---\n * Roam's `#.classname` syntax should auto-hide the tag, but the auto-hide\n * does not always cascade — notably inside `{{[[embed]]: ...}}` wrappers.\n * Cover both data-tag shapes Roam emits: \".oura-foo\" (leading dot, what\n * #.classname actually produces) and \"oura-foo\" (defensive). Same for the\n * extension-owned hidden-source marker so embedded source rows stay hidden.\n */\n.rm-page-ref[data-tag^=\".oura-\"],\n.rm-page-ref[data-tag^=\"oura-\"],\n.rm-page-ref[data-tag=\".rm-hide\"],\n.rm-page-ref[data-tag=\"rm-hide\"],\n.rm-page-ref[data-tag=\".oura-source-hidden\"],\n.rm-page-ref[data-tag=\"oura-source-hidden\"] {\n  display: none !important;\n}\n\n/* Hide extension-owned machine-readable source rows while keeping them\n * available to DOM renderers through textContent. We do not define Roam's\n * internal `.rm-hide` globally; the plugin owns the `oura-source-hidden` hook.\n */\n.roam-block-container.oura-source-hidden,\n.roam-block-container[data-page-links*='\"oura-source-hidden\"'] {\n  display: none !important;\n}\n\n/* --- 2. Score tier accents on the block itself ---\n * Roam applies the class to the .roam-block-container of the host block.\n */\n.roam-block-container.rm-not-focused.oura-score-optimal > .rm-block-main,\n.rm-block-container.oura-score-optimal > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-score-optimal\"'] > .rm-block-main,\n.rm-block-container.oura-score-good > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-score-good\"'] > .rm-block-main,\n.rm-block-container.oura-score-fair > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-score-fair\"'] > .rm-block-main,\n.rm-block-container.oura-score-pay-attention > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-score-pay-attention\"'] > .rm-block-main {\n  border-left: 2px solid rgba(47, 118, 136, 0.20);\n  padding-left: 6px;\n  background: transparent;\n}\n\n/* --- 3. Subtle accent on every Oura block via free data-page-links selector ---\n * Any block whose block-string references [[Oura Ring]] (e.g. the day-parent\n * `[[May 21st, 2026]]` block on the Oura Ring page) gets this attribute for free.\n * Note: only the directly referencing block carries it, not its children.\n * We use a soft left tint to mark the day-parent.\n */\n.roam-block-container[data-page-links*='\"Oura Ring\"'] > .rm-block-main {\n  border-left: 2px solid #ff7a00;          /* Oura orange */\n  padding-left: 6px;\n}\n\n/* --- 4. Section hooks emitted by the extension ---\n * These are deliberately restrained: Roam should still feel like Roam, with\n * just enough structure for repeated biometric data.\n */\n.roam-block-container.oura-section > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-section\"'] > .rm-block-main {\n  padding-top: 1px;\n  padding-bottom: 1px;\n}\n\n.roam-block-container.oura-day > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-day\"'] > .rm-block-main {\n  margin-top: 2px;\n}\n\n.roam-block-container.oura-viz-sleep-stages > .rm-block-main,\n.roam-block-container.oura-viz-trends > .rm-block-main,\n.roam-block-container.oura-viz-heart-rate > .rm-block-main,\n.roam-block-container.oura-viz-summary > .rm-block-main,\n.roam-block-container.oura-viz-contributors > .rm-block-main,\n.roam-block-container.oura-viz-stress > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-sleep-stages\"'] > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-trends\"'] > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-heart-rate\"'] > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-summary\"'] > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-contributors\"'] > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-stress\"'] > .rm-block-main {\n  border-left: 2px solid rgba(39, 120, 157, 0.45);\n  padding-left: 6px;\n  background: rgba(39, 120, 157, 0.04);\n}\n\n/* --- 5. Custom callout type registered as [!oura] ---\n */\n.rm-callout--oura {\n  --callout-color: #ff7a00;\n}\n\n.rm-callout--oura .rm-callout__icon::before {\n  content: \"O\";\n  font-family: ui-sans-serif, system-ui, sans-serif;\n  font-weight: 700;\n}\n\n/* --- 6. Make the [[Oura Ring]] page-ref pill itself read as a brand chip ---\n */\n.rm-page-ref[data-tag=\"Oura Ring\"] {\n  background: rgba(255, 122, 0, 0.10);\n  color: #cc6200;\n}\n\n/* --- 7. Attribute keys (the part before ::) ---\n * Roam already styles these but we tighten spacing for the dense Oura layout.\n */\n.roam-block-container .rm-attr-ref + span {\n  margin-left: 0.25em;\n}\n\n/* --- 8. Extension-owned visual components ---\n * These are disposable renderings of canonical source blocks. The source\n * values remain editable/queryable Roam blocks underneath each section.\n */\n.oura-component {\n  box-sizing: border-box;\n  max-width: min(680px, 100%);\n  margin: 3px 0 3px 28px;\n  padding: 5px 7px;\n  border: 1px solid rgba(17, 24, 39, 0.08);\n  border-radius: 6px;\n  background: rgba(255, 255, 255, 0.72);\n  color: #24313d;\n  font-size: 10.5px;\n  line-height: 1.28;\n}\n\n.rm-embed-container .oura-component,\n.rm-embed-inner-block-hide .oura-component {\n  margin-left: 40px;\n}\n\n.oura-component svg {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  height: auto;\n  pointer-events: none;\n}\n\n.oura-component-row {\n  display: grid;\n  grid-template-columns: 84px minmax(160px, 1fr) 96px;\n  gap: 8px;\n  align-items: center;\n}\n\n.oura-component-row + .oura-component-row {\n  margin-top: 6px;\n  padding-top: 6px;\n  border-top: 1px solid rgba(17, 24, 39, 0.06);\n}\n\n.oura-component-label {\n  font-weight: 650;\n  color: #1f2933;\n}\n\n.oura-component-stat {\n  color: #4b5563;\n  text-align: right;\n  white-space: nowrap;\n}\n\n.oura-component-stat span {\n  color: #6b7280;\n}\n\n.oura-chart-with-labels {\n  display: grid;\n  gap: 2px;\n  min-width: 0;\n}\n\n.oura-chart-labels {\n  display: flex;\n  justify-content: space-between;\n  gap: 6px;\n  color: #687586;\n  font-size: 8.5px;\n  line-height: 1.1;\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n\n.oura-chart-labels span:nth-child(2) {\n  text-align: center;\n}\n\n.oura-chart-labels span:last-child {\n  text-align: right;\n}\n\n.oura-component-legend {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px 12px;\n  margin-top: 6px;\n  color: #586575;\n}\n\n.oura-component-legend span {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.oura-component-legend i,\n.oura-stage-dot {\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  display: inline-block;\n}\n\n.oura-stage-dot.awake { background: #9ca3af; }\n.oura-stage-dot.rem { background: #9b87d9; }\n.oura-stage-dot.light { background: #7aa7c7; }\n.oura-stage-dot.deep { background: #3f6f8f; }\n\n.oura-stack {\n  display: flex;\n  width: 100%;\n  height: 12px;\n  overflow: hidden;\n  border-radius: 999px;\n  background: rgba(17, 24, 39, 0.08);\n}\n\n.oura-stack-segment {\n  min-width: 2px;\n  height: 100%;\n}\n\n.oura-component-summary {\n  max-width: min(680px, 100%);\n  padding: 5px 7px;\n  container-type: inline-size;\n}\n\n.oura-daily-report {\n  display: grid;\n  gap: 4px;\n  color: #25313d;\n  font-variant-numeric: tabular-nums;\n  letter-spacing: 0;\n}\n\n.oura-summary-nav,\n.oura-summary-nav-surface {\n  border-radius: 4px;\n}\n\n.oura-summary-nav {\n  appearance: none;\n  border: 0;\n  margin: 0;\n  padding: 0;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.oura-summary-nav-surface {\n  cursor: pointer;\n}\n\n.oura-summary-nav:hover,\n.oura-summary-nav:focus-visible,\n.oura-summary-nav-surface:hover,\n.oura-summary-nav-surface:focus-visible {\n  outline: none;\n  background: rgba(39, 120, 157, 0.055);\n  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.18);\n}\n\n.oura-readiness-header {\n  display: grid;\n  grid-template-columns: minmax(120px, auto) minmax(120px, 1fr);\n  gap: 3px 8px;\n  align-items: center;\n}\n\n.oura-readiness-header > div:first-child {\n  display: flex;\n  align-items: baseline;\n  gap: 6px;\n}\n\n.oura-kicker,\n.oura-row-label {\n  display: block;\n  color: #687586;\n  font-size: 8.5px;\n  font-weight: 600;\n  line-height: 1.2;\n  text-transform: uppercase;\n}\n\n.oura-readiness-header strong {\n  color: #152633;\n  font-size: 14px;\n  font-weight: 700;\n  line-height: 1;\n}\n\n.oura-status-label {\n  color: #27789d;\n  font-size: 9px;\n  font-weight: 600;\n}\n\n.oura-readiness-context {\n  justify-self: end;\n  color: #687586;\n  font-size: 9px;\n}\n\n.oura-score-range-wrap {\n  position: relative;\n  grid-column: 1 / -1;\n  display: grid;\n  gap: 2px;\n}\n\n.oura-score-range {\n  position: relative;\n  height: 8px;\n  border-radius: 999px;\n  background: rgba(39, 120, 157, 0.10);\n}\n\n.oura-score-range-band,\n.oura-score-range-median,\n.oura-score-range-marker {\n  position: absolute;\n  top: 50%;\n  transform: translateY(-50%);\n}\n\n.oura-score-range-band {\n  height: 4px;\n  border-radius: 999px;\n  background: rgba(39, 120, 157, 0.35);\n}\n\n.oura-score-range-median {\n  width: 1px;\n  height: 8px;\n  background: rgba(39, 120, 157, 0.46);\n}\n\n.oura-score-range-marker {\n  width: 7px;\n  height: 7px;\n  margin-left: -3.5px;\n  border: 2px solid #fff;\n  border-radius: 50%;\n  background: #27789d;\n  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.45);\n}\n\n.oura-score-range-labels {\n  display: flex;\n  justify-content: space-between;\n  color: #748092;\n  font-size: 8.5px;\n  line-height: 1;\n}\n\n.oura-sleep-module {\n  display: grid;\n  gap: 4px;\n  margin: -1px;\n  padding: 3px 1px 1px;\n}\n\n.oura-module-header {\n  display: flex;\n  gap: 6px;\n  justify-content: space-between;\n  align-items: end;\n}\n\n.oura-module-header strong {\n  display: block;\n  color: #152633;\n  font-size: 14px;\n  font-weight: 700;\n  line-height: 1.05;\n}\n\n.oura-sleep-meta {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 3px 8px;\n  justify-content: flex-end;\n  color: #536273;\n  font-size: 9px;\n  text-align: right;\n}\n\n.oura-sleep-score {\n  color: #3f6f8f;\n  font-weight: 650;\n}\n\n.oura-sleep-chart {\n  position: relative;\n  display: grid;\n  gap: 2px;\n  min-height: 46px;\n  padding-top: 16px;\n}\n\n.oura-empty-chart {\n  min-height: 26px;\n  display: grid;\n  place-items: center;\n  border-radius: 6px;\n  background: rgba(63, 111, 143, 0.07);\n  color: #748092;\n  font-size: 10px;\n}\n\n.oura-score-strip {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px 12px;\n  align-items: center;\n  padding-bottom: 4px;\n  border-bottom: 1px solid rgba(17, 24, 39, 0.07);\n}\n\n.oura-score-strip-item {\n  display: inline-flex;\n  gap: 4px;\n  align-items: baseline;\n  min-width: 88px;\n  padding: 1px 2px;\n  color: #445365;\n}\n\n.oura-score-strip-item em {\n  color: #687586;\n  font-style: normal;\n  font-size: 8.5px;\n  font-weight: 600;\n  text-transform: uppercase;\n}\n\n.oura-score-strip-item strong {\n  color: #152633;\n  font-size: 14px;\n  font-weight: 700;\n  line-height: 1;\n}\n\n.oura-score-strip-item small {\n  color: #27789d;\n  font-size: 9px;\n  font-weight: 600;\n}\n\n.oura-score-strip-range {\n  flex: 1 1 180px;\n  min-width: 180px;\n}\n\n.oura-score-strip-status {\n  margin-left: auto;\n  color: #687586;\n  font-size: 9px;\n  line-height: 1.1;\n  white-space: nowrap;\n}\n\n.oura-context-band {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n  gap: 8px;\n  align-items: start;\n  padding-top: 4px;\n  border-top: 1px solid rgba(17, 24, 39, 0.07);\n}\n\n.oura-recovery-row,\n.oura-activity-row {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 3px 8px;\n  align-items: center;\n  padding-top: 4px;\n  border-top: 1px solid rgba(17, 24, 39, 0.07);\n}\n\n.oura-context-band .oura-recovery-row,\n.oura-context-band .oura-activity-row {\n  min-width: 0;\n  padding-top: 0;\n  border-top: 0;\n}\n\n.oura-context-band .oura-row-label {\n  flex: 0 0 100%;\n}\n\n.oura-recovery-metric em {\n  color: #687586;\n  font-style: normal;\n  font-weight: 600;\n}\n\n.oura-recovery-metric {\n  display: inline-grid;\n  gap: 1px;\n  min-width: 56px;\n  padding: 1px 2px;\n  text-align: left;\n}\n\n.oura-recovery-metric strong,\n.oura-activity-row strong {\n  color: #24313d;\n  font-size: 10.5px;\n  font-weight: 650;\n}\n\n.oura-recovery-metric small,\n.oura-activity-row small {\n  color: #687586;\n  font-size: 8.5px;\n}\n\n.oura-activity-row {\n  color: #536273;\n  width: 100%;\n  text-align: left;\n}\n\n.oura-activity-row > span:not(.oura-row-label) {\n  color: #c87a3d;\n  font-weight: 600;\n}\n\n.oura-activity-progress {\n  flex: 1 1 82px;\n  max-width: 132px;\n  height: 5px;\n  overflow: hidden;\n  border-radius: 999px;\n  background: rgba(200, 122, 61, 0.15);\n}\n\n.oura-activity-progress span {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: rgba(200, 122, 61, 0.75);\n}\n\n.oura-nav-highlight > .rm-block-main {\n  background: rgba(39, 120, 157, 0.10) !important;\n  box-shadow: inset 2px 0 0 rgba(39, 120, 157, 0.55);\n}\n\n.oura-section-card {\n  display: grid;\n  gap: 7px;\n  font-variant-numeric: tabular-nums;\n}\n\n.oura-section-card-head {\n  display: flex;\n  justify-content: space-between;\n  gap: 8px;\n  align-items: baseline;\n}\n\n.oura-section-title {\n  color: #1f2933;\n  font-size: 11px;\n  font-weight: 650;\n  text-transform: uppercase;\n}\n\n.oura-section-score {\n  display: inline-flex;\n  gap: 5px;\n  align-items: baseline;\n}\n\n.oura-section-score strong {\n  color: #152633;\n  font-size: 16px;\n  font-weight: 700;\n  line-height: 1;\n}\n\n.oura-section-score span {\n  color: #27789d;\n  font-size: 10px;\n  font-weight: 600;\n}\n\n.oura-section-mini-chart {\n  display: grid;\n  gap: 2px;\n}\n\n.oura-section-stats {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px 12px;\n}\n\n.oura-section-stats span {\n  display: inline-grid;\n  gap: 1px;\n  min-width: 58px;\n}\n\n.oura-section-stats em,\n.oura-section-stack-legend em {\n  color: #687586;\n  font-size: 9.5px;\n  font-style: normal;\n  font-weight: 600;\n  text-transform: uppercase;\n}\n\n.oura-section-stats strong {\n  color: #24313d;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.oura-section-stats-secondary {\n  padding-top: 5px;\n  border-top: 1px solid rgba(17, 24, 39, 0.06);\n}\n\n.oura-section-drivers {\n  display: grid;\n  gap: 4px;\n}\n\n.oura-section-drivers div {\n  display: grid;\n  grid-template-columns: minmax(108px, 148px) minmax(110px, 1fr) 30px;\n  gap: 7px;\n  align-items: center;\n}\n\n.oura-section-drivers span {\n  color: #394656;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oura-section-drivers i,\n.oura-section-progress,\n.oura-section-stack {\n  overflow: hidden;\n  border-radius: 999px;\n  background: rgba(17, 24, 39, 0.08);\n}\n\n.oura-section-drivers i {\n  height: 6px;\n}\n\n.oura-section-drivers b,\n.oura-section-progress span,\n.oura-section-stack span {\n  display: block;\n  height: 100%;\n  min-width: 2px;\n}\n\n.oura-section-drivers b {\n  border-radius: inherit;\n  background: #27789d;\n}\n\n.oura-section-drivers em {\n  color: #526171;\n  font-style: normal;\n  text-align: right;\n}\n\n.oura-section-progress,\n.oura-section-stack {\n  height: 7px;\n}\n\n.oura-section-progress span {\n  border-radius: inherit;\n  background: rgba(200, 122, 61, 0.76);\n}\n\n.oura-section-progress-label {\n  color: #687586;\n  font-size: 10px;\n}\n\n.oura-section-stack {\n  display: flex;\n}\n\n.oura-section-stack-legend {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 4px 10px;\n}\n\n.oura-section-stack-legend em {\n  display: inline-flex;\n  gap: 4px;\n  align-items: center;\n  text-transform: none;\n}\n\n.oura-section-stack-legend i {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n}\n\n.oura-summary-scores,\n.oura-summary-stats,\n.oura-health-chips {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.oura-summary-stats {\n  margin-top: 6px;\n}\n\n.oura-score-chip,\n.oura-stat-pill,\n.oura-health-chip,\n.oura-state-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  min-height: 26px;\n  padding: 3px 8px;\n  border: 1px solid rgba(17, 24, 39, 0.08);\n  border-radius: 999px;\n  background: rgba(255, 255, 255, 0.72);\n  color: #364252;\n  white-space: nowrap;\n}\n\n.oura-score-chip span,\n.oura-stat-pill span,\n.oura-health-chip span {\n  color: #687586;\n}\n\n.oura-score-chip strong,\n.oura-stat-pill strong,\n.oura-health-chip strong {\n  color: #1f2933;\n  font-weight: 650;\n}\n\n.oura-score-chip-optimal {\n  border-color: rgba(47, 118, 136, 0.16);\n  background: rgba(255, 255, 255, 0.68);\n}\n\n.oura-score-chip-good {\n  border-color: rgba(47, 118, 136, 0.16);\n  background: rgba(255, 255, 255, 0.68);\n}\n\n.oura-score-chip-fair {\n  border-color: rgba(47, 118, 136, 0.16);\n  background: rgba(255, 255, 255, 0.68);\n}\n\n.oura-score-chip-pay-attention {\n  border-color: rgba(47, 118, 136, 0.16);\n  background: rgba(255, 255, 255, 0.68);\n}\n\n.oura-contrib-list {\n  display: grid;\n  gap: 5px;\n}\n\n.oura-contrib-item {\n  display: grid;\n  grid-template-columns: minmax(110px, 160px) minmax(120px, 1fr) 34px;\n  gap: 8px;\n  align-items: center;\n}\n\n.oura-contrib-label {\n  color: #394656;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oura-contrib-track {\n  height: 7px;\n  overflow: hidden;\n  border-radius: 999px;\n  background: rgba(17, 24, 39, 0.08);\n}\n\n.oura-contrib-fill {\n  display: block;\n  height: 100%;\n  min-width: 2px;\n  border-radius: inherit;\n  background: #27789d;\n}\n\n.oura-contrib-score {\n  color: #526171;\n  font-variant-numeric: tabular-nums;\n  text-align: right;\n}\n\n.oura-stress-stack {\n  margin-top: 7px;\n}\n\n.oura-state-chip {\n  margin-bottom: 2px;\n  font-weight: 600;\n}\n\n.oura-week-report {\n  display: grid;\n  gap: 12px;\n}\n\n.oura-week-section {\n  display: grid;\n  gap: 7px;\n}\n\n.oura-week-title {\n  color: #1f2933;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.oura-week-sleep-row,\n.oura-week-metric {\n  display: grid;\n  grid-template-columns: 44px minmax(140px, 1fr) minmax(92px, auto);\n  gap: 8px;\n  align-items: center;\n  color: #536273;\n  font-size: 11px;\n}\n\n.oura-week-sleep-row em,\n.oura-week-metric em {\n  color: #687586;\n  font-style: normal;\n  text-align: right;\n}\n\n.oura-week-sleep-track {\n  position: relative;\n  height: 13px;\n  overflow: hidden;\n  border-radius: 999px;\n  background: rgba(63, 111, 143, 0.10);\n}\n\n.oura-week-sleep-track i {\n  position: absolute;\n  top: 3px;\n  height: 7px;\n  border-radius: 999px;\n  background: linear-gradient(90deg, rgba(122, 167, 199, 0.85), rgba(63, 111, 143, 0.95));\n}\n\n.oura-week-metric {\n  grid-template-columns: 72px minmax(140px, 1fr) 62px 78px;\n}\n\n.oura-week-metric strong {\n  color: #24313d;\n  font-size: 12px;\n}\n\n.oura-week-chip-row,\n.oura-week-events {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px 7px;\n}\n\n.oura-week-chip-row span,\n.oura-week-events span {\n  color: #445365;\n  font-size: 11px;\n}\n\n.oura-week-chip-row strong {\n  color: #1f2933;\n}\n\n.oura-week-events em {\n  margin-right: 4px;\n  color: #687586;\n  font-style: normal;\n  font-weight: 600;\n}\n\n.oura-temp-viz {\n  display: grid;\n  gap: 5px;\n}\n\n.oura-temp-track {\n  position: relative;\n  height: 12px;\n  border-radius: 999px;\n  background: linear-gradient(90deg, rgba(63, 111, 143, 0.18), rgba(150, 162, 175, 0.14), rgba(212, 111, 44, 0.18));\n}\n\n.oura-temp-track span,\n.oura-temp-zero {\n  position: absolute;\n  top: 50%;\n  transform: translate(-50%, -50%);\n}\n\n.oura-temp-track span {\n  width: 9px;\n  height: 9px;\n  border: 2px solid #fff;\n  border-radius: 50%;\n  background: #d46f2c;\n  box-shadow: 0 0 0 1px rgba(17, 24, 39, 0.16);\n}\n\n.oura-temp-zero {\n  left: 50%;\n  width: 1px;\n  height: 12px;\n  background: rgba(17, 24, 39, 0.22);\n}\n\n.oura-temp-labels,\n.oura-oxygen-viz {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px 12px;\n  align-items: center;\n  color: #687586;\n  font-size: 11px;\n}\n\n.oura-temp-labels strong,\n.oura-oxygen-viz strong {\n  color: #24313d;\n  font-size: 13px;\n}\n\n.oura-oxygen-viz span {\n  display: inline-grid;\n  gap: 1px;\n  min-width: 90px;\n}\n\n.oura-oxygen-viz em {\n  color: #687586;\n  font-style: normal;\n  font-weight: 600;\n}\n\n.oura-oxygen-viz b {\n  color: #27789d;\n  font-size: 11px;\n}\n\n@media (max-width: 720px) {\n  .oura-component {\n    margin-left: 8px;\n  }\n\n  .oura-readiness-header {\n    grid-template-columns: 1fr;\n    align-items: start;\n  }\n\n  .oura-readiness-context {\n    justify-self: start;\n  }\n\n  .oura-module-header {\n    align-items: start;\n    flex-direction: column;\n  }\n\n  .oura-sleep-meta {\n    justify-content: flex-start;\n    text-align: left;\n  }\n\n  .oura-component-row {\n    grid-template-columns: 1fr;\n    gap: 4px;\n  }\n\n  .oura-week-sleep-row,\n  .oura-week-metric {\n    grid-template-columns: 1fr;\n    gap: 4px;\n  }\n\n  .oura-week-sleep-row em,\n  .oura-week-metric em {\n    text-align: left;\n  }\n\n  .oura-component-stat {\n    text-align: left;\n  }\n\n  .oura-contrib-item {\n    grid-template-columns: minmax(0, 1fr) 34px;\n  }\n\n  .oura-contrib-track {\n    grid-column: 1 / -1;\n    grid-row: 2;\n  }\n\n  .oura-section-drivers div {\n    grid-template-columns: minmax(0, 1fr) 30px;\n  }\n\n  .oura-section-drivers i {\n    grid-column: 1 / -1;\n    grid-row: 2;\n  }\n}\n\n@container (max-width: 520px) {\n  .oura-context-band {\n    grid-template-columns: 1fr;\n    gap: 4px;\n  }\n\n  .oura-readiness-header {\n    grid-template-columns: 1fr;\n    align-items: start;\n  }\n\n  .oura-readiness-context {\n    justify-self: start;\n  }\n\n  .oura-module-header {\n    align-items: start;\n    flex-direction: column;\n  }\n\n  .oura-sleep-meta {\n    justify-content: flex-start;\n    text-align: left;\n  }\n\n  .oura-module-header strong {\n    font-size: 13px;\n  }\n\n  .oura-week-sleep-row,\n  .oura-week-metric {\n    grid-template-columns: 1fr;\n    gap: 4px;\n  }\n\n  .oura-week-sleep-row em,\n  .oura-week-metric em {\n    text-align: left;\n  }\n}\n\n/* --- Partial-day chips: muted placeholders for not-yet-synced metrics --- */\n.oura-score-chip-pending,\n.oura-stat-pill-pending {\n  opacity: 0.55;\n  color: #97a3b1;\n  background: rgba(150, 162, 175, 0.06);\n  border-style: dashed;\n  border-color: rgba(150, 162, 175, 0.30);\n}\n\n.oura-score-chip-pending strong,\n.oura-stat-pill-pending strong {\n  color: #97a3b1;\n  font-weight: 500;\n}\n\n/* --- Δ vs baseline (neutral arrow, no red/green per Oura conventions) --- */\n.oura-chip-delta {\n  margin-left: 6px;\n  color: #6b7280;\n  font-style: normal;\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  font-weight: 500;\n}\n\n.oura-chip-delta-significant {\n  color: #364252;\n  font-weight: 600;\n}\n\n/* --- Worst-2 contributors surfaced inline below each chip --- */\n.oura-chip-worst {\n  display: block;\n  width: 100%;\n  margin: 2px 0 0 4px;\n  padding-left: 6px;\n  border-left: 1px solid rgba(150, 162, 175, 0.30);\n  color: #687586;\n  font-size: 10.5px;\n}\n\n.oura-chip-worst span + span::before {\n  content: \" / \";\n  color: #b6bdc7;\n}\n\n/* --- Hypnogram time anchors + stage totals --- */\n.oura-stage-anchors {\n  display: flex;\n  justify-content: space-between;\n  margin-top: 3px;\n  padding: 0 1px;\n  font-size: 9.5px;\n  color: #687586;\n  font-variant-numeric: tabular-nums;\n}\n\n.oura-stage-anchors span {\n  position: relative;\n  padding-top: 3px;\n}\n\n.oura-stage-anchors span::before {\n  content: \"\";\n  position: absolute;\n  top: -3px;\n  width: 1px;\n  height: 5px;\n  background: rgba(63, 111, 143, 0.42);\n}\n\n.oura-stage-anchors span:first-child::before {\n  left: 0;\n}\n\n.oura-stage-anchors span:last-child::before {\n  right: 0;\n}\n\n.oura-sleep-chart .oura-stage-anchors {\n  position: absolute;\n  inset: 0 0 auto 0;\n  z-index: 1;\n  margin-top: 0;\n  color: #24313d;\n  font-size: 10px;\n  font-weight: 600;\n  line-height: 1;\n  pointer-events: none;\n}\n\n.oura-sleep-chart .oura-stage-anchors span {\n  border-radius: 3px;\n  background: rgba(255, 255, 255, 0.78);\n  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72);\n  padding-top: 0;\n}\n\n.oura-sleep-chart .oura-stage-anchors span::before {\n  top: 12px;\n  height: 12px;\n  background: rgba(63, 111, 143, 0.68);\n}\n\n.oura-stage-totals {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px 9px;\n  margin-top: 3px;\n  color: #4b5563;\n  font-size: 10px;\n}\n\n.oura-stage-totals span {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n\n/* --- Page-level weekly surface --- */\n.oura-component-week-summary {\n  max-width: min(780px, 100%);\n}\n";
+const BUNDLED_EXTENSION_CSS = "/* Oura Ring → Roam — bundled styles\n * Loaded by Roam Depot's developer-mode URL loader.\n * Targets:\n *   1. Score tier classes emitted by the extension on score blocks\n *      (#.oura-score-optimal | -good | -fair | -pay-attention)\n *   2. Free `[data-page-links*='\"Oura Ring\"']` selector that Roam adds\n *      automatically to every block whose tree references the Oura Ring page\n */\n\n/* --- 1. Hide the visible #.oura-* marker tag pills ---\n * Roam's `#.classname` syntax should auto-hide the tag, but the auto-hide\n * does not always cascade — notably inside `{{[[embed]]: ...}}` wrappers.\n * Cover both data-tag shapes Roam emits: \".oura-foo\" (leading dot, what\n * #.classname actually produces) and \"oura-foo\" (defensive). Same for the\n * extension-owned hidden-source marker so embedded source rows stay hidden.\n */\n.rm-page-ref[data-tag^=\".oura-\"],\n.rm-page-ref[data-tag^=\"oura-\"],\n.rm-page-ref[data-tag=\".rm-hide\"],\n.rm-page-ref[data-tag=\"rm-hide\"],\n.rm-page-ref[data-tag=\".oura-source-hidden\"],\n.rm-page-ref[data-tag=\"oura-source-hidden\"] {\n  display: none !important;\n}\n\n/* Hide extension-owned machine-readable source rows while keeping them\n * available to DOM renderers through textContent. We do not define Roam's\n * internal `.rm-hide` globally; the plugin owns the `oura-source-hidden` hook.\n */\n.roam-block-container.oura-source-hidden,\n.roam-block-container[data-page-links*='\"oura-source-hidden\"'] {\n  display: none !important;\n}\n\n/* --- 2. Score tier accents on the block itself ---\n * Roam applies the class to the .roam-block-container of the host block.\n */\n.roam-block-container.rm-not-focused.oura-score-optimal > .rm-block-main,\n.rm-block-container.oura-score-optimal > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-score-optimal\"'] > .rm-block-main,\n.rm-block-container.oura-score-good > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-score-good\"'] > .rm-block-main,\n.rm-block-container.oura-score-fair > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-score-fair\"'] > .rm-block-main,\n.rm-block-container.oura-score-pay-attention > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-score-pay-attention\"'] > .rm-block-main {\n  border-left: 2px solid rgba(47, 118, 136, 0.20);\n  padding-left: 6px;\n  background: transparent;\n}\n\n/* --- 3. Subtle accent on every Oura block via free data-page-links selector ---\n * Any block whose block-string references [[Oura Ring]] (e.g. the day-parent\n * `[[May 21st, 2026]]` block on the Oura Ring page) gets this attribute for free.\n * Note: only the directly referencing block carries it, not its children.\n * We use a soft left tint to mark the day-parent.\n */\n.roam-block-container[data-page-links*='\"Oura Ring\"'] > .rm-block-main {\n  border-left: 2px solid #ff7a00;          /* Oura orange */\n  padding-left: 6px;\n}\n\n/* --- 4. Section hooks emitted by the extension ---\n * These are deliberately restrained: Roam should still feel like Roam, with\n * just enough structure for repeated biometric data.\n */\n.roam-block-container.oura-section > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-section\"'] > .rm-block-main {\n  padding-top: 1px;\n  padding-bottom: 1px;\n}\n\n.roam-block-container.oura-day > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-day\"'] > .rm-block-main {\n  margin-top: 2px;\n}\n\n.roam-block-container.oura-viz-sleep-stages > .rm-block-main,\n.roam-block-container.oura-viz-trends > .rm-block-main,\n.roam-block-container.oura-viz-heart-rate > .rm-block-main,\n.roam-block-container.oura-viz-summary > .rm-block-main,\n.roam-block-container.oura-viz-contributors > .rm-block-main,\n.roam-block-container.oura-viz-stress > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-sleep-stages\"'] > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-trends\"'] > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-heart-rate\"'] > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-summary\"'] > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-contributors\"'] > .rm-block-main,\n.roam-block-container[data-page-links*='\"oura-viz-stress\"'] > .rm-block-main {\n  border-left: 2px solid rgba(39, 120, 157, 0.45);\n  padding-left: 6px;\n  background: rgba(39, 120, 157, 0.04);\n}\n\n/* --- 5. Custom callout type registered as [!oura] ---\n */\n.rm-callout--oura {\n  --callout-color: #ff7a00;\n}\n\n.rm-callout--oura .rm-callout__icon::before {\n  content: \"O\";\n  font-family: ui-sans-serif, system-ui, sans-serif;\n  font-weight: 700;\n}\n\n/* --- 6. Make the [[Oura Ring]] page-ref pill itself read as a brand chip ---\n */\n.rm-page-ref[data-tag=\"Oura Ring\"] {\n  background: rgba(255, 122, 0, 0.10);\n  color: #cc6200;\n}\n\n/* --- 7. Attribute keys (the part before ::) ---\n * Roam already styles these but we tighten spacing for the dense Oura layout.\n */\n.roam-block-container .rm-attr-ref + span {\n  margin-left: 0.25em;\n}\n\n/* --- 8. Extension-owned visual components ---\n * These are disposable renderings of canonical source blocks. The source\n * values remain editable/queryable Roam blocks underneath each section.\n */\n.oura-component {\n  box-sizing: border-box;\n  max-width: min(680px, 100%);\n  margin: 3px 0 3px 28px;\n  padding: 5px 7px;\n  border: 1px solid rgba(17, 24, 39, 0.08);\n  border-radius: 6px;\n  background: rgba(255, 255, 255, 0.72);\n  color: #24313d;\n  font-size: 10.5px;\n  line-height: 1.28;\n}\n\n.rm-embed-container .oura-component,\n.rm-embed-inner-block-hide .oura-component {\n  margin-left: 40px;\n}\n\n.oura-component svg {\n  display: block;\n  width: 100%;\n  max-width: 100%;\n  height: auto;\n  pointer-events: none;\n}\n\n.oura-raw-svg {\n  display: block;\n  min-width: 0;\n}\n\n.oura-roam-string,\n.oura-roam-string > * {\n  display: inline !important;\n}\n\n.oura-roam-string .rm-block-separator {\n  display: none !important;\n}\n\n.oura-component-row {\n  display: grid;\n  grid-template-columns: 84px minmax(160px, 1fr) 96px;\n  gap: 8px;\n  align-items: center;\n}\n\n.oura-component-row + .oura-component-row {\n  margin-top: 6px;\n  padding-top: 6px;\n  border-top: 1px solid rgba(17, 24, 39, 0.06);\n}\n\n.oura-component-label {\n  font-weight: 650;\n  color: #1f2933;\n}\n\n.oura-component-stat {\n  color: #4b5563;\n  text-align: right;\n  white-space: nowrap;\n}\n\n.oura-component-stat span {\n  color: #6b7280;\n}\n\n.oura-chart-with-labels {\n  display: grid;\n  gap: 2px;\n  min-width: 0;\n}\n\n.oura-chart-labels {\n  display: flex;\n  justify-content: space-between;\n  gap: 6px;\n  color: #687586;\n  font-size: 8.5px;\n  line-height: 1.1;\n  font-variant-numeric: tabular-nums;\n  white-space: nowrap;\n}\n\n.oura-chart-labels span:nth-child(2) {\n  text-align: center;\n}\n\n.oura-chart-labels span:last-child {\n  text-align: right;\n}\n\n.oura-component-legend {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px 12px;\n  margin-top: 6px;\n  color: #586575;\n}\n\n.oura-component-legend span {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n\n.oura-component-legend i,\n.oura-stage-dot {\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  display: inline-block;\n}\n\n.oura-stage-dot.awake { background: #9ca3af; }\n.oura-stage-dot.rem { background: #9b87d9; }\n.oura-stage-dot.light { background: #7aa7c7; }\n.oura-stage-dot.deep { background: #3f6f8f; }\n\n.oura-stack {\n  display: flex;\n  width: 100%;\n  height: 12px;\n  overflow: hidden;\n  border-radius: 999px;\n  background: rgba(17, 24, 39, 0.08);\n}\n\n.oura-stack-segment {\n  min-width: 2px;\n  height: 100%;\n}\n\n.oura-component-summary {\n  max-width: min(680px, 100%);\n  padding: 5px 7px;\n  container-type: inline-size;\n}\n\n.oura-daily-report {\n  display: grid;\n  gap: 4px;\n  color: #25313d;\n  font-variant-numeric: tabular-nums;\n  letter-spacing: 0;\n}\n\n.oura-summary-nav,\n.oura-summary-nav-surface {\n  border-radius: 4px;\n}\n\n.oura-summary-nav {\n  appearance: none;\n  border: 0;\n  margin: 0;\n  padding: 0;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.oura-summary-nav-surface {\n  cursor: pointer;\n}\n\n.oura-summary-nav:hover,\n.oura-summary-nav:focus-visible,\n.oura-summary-nav-surface:hover,\n.oura-summary-nav-surface:focus-visible {\n  outline: none;\n  background: rgba(39, 120, 157, 0.055);\n  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.18);\n}\n\n.oura-readiness-header {\n  display: grid;\n  grid-template-columns: minmax(120px, auto) minmax(120px, 1fr);\n  gap: 3px 8px;\n  align-items: center;\n}\n\n.oura-readiness-header > div:first-child {\n  display: flex;\n  align-items: baseline;\n  gap: 6px;\n}\n\n.oura-kicker,\n.oura-row-label {\n  display: block;\n  color: #687586;\n  font-size: 8.5px;\n  font-weight: 600;\n  line-height: 1.2;\n  text-transform: uppercase;\n}\n\n.oura-readiness-header strong {\n  color: #152633;\n  font-size: 14px;\n  font-weight: 700;\n  line-height: 1;\n}\n\n.oura-status-label {\n  color: #27789d;\n  font-size: 9px;\n  font-weight: 600;\n}\n\n.oura-readiness-context {\n  justify-self: end;\n  color: #687586;\n  font-size: 9px;\n}\n\n.oura-score-range-wrap {\n  position: relative;\n  grid-column: 1 / -1;\n  display: grid;\n  gap: 2px;\n}\n\n.oura-score-range {\n  position: relative;\n  height: 8px;\n  border-radius: 999px;\n  background: rgba(39, 120, 157, 0.10);\n}\n\n.oura-score-range-band,\n.oura-score-range-median,\n.oura-score-range-marker {\n  position: absolute;\n  top: 50%;\n  transform: translateY(-50%);\n}\n\n.oura-score-range-band {\n  height: 4px;\n  border-radius: 999px;\n  background: rgba(39, 120, 157, 0.35);\n}\n\n.oura-score-range-median {\n  width: 1px;\n  height: 8px;\n  background: rgba(39, 120, 157, 0.46);\n}\n\n.oura-score-range-marker {\n  width: 7px;\n  height: 7px;\n  margin-left: -3.5px;\n  border: 2px solid #fff;\n  border-radius: 50%;\n  background: #27789d;\n  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.45);\n}\n\n.oura-score-range-labels {\n  display: flex;\n  justify-content: space-between;\n  color: #748092;\n  font-size: 8.5px;\n  line-height: 1;\n}\n\n.oura-sleep-module {\n  display: grid;\n  gap: 4px;\n  margin: -1px;\n  padding: 3px 1px 1px;\n}\n\n.oura-module-header {\n  display: flex;\n  gap: 6px;\n  justify-content: space-between;\n  align-items: end;\n}\n\n.oura-module-header strong {\n  display: block;\n  color: #152633;\n  font-size: 14px;\n  font-weight: 700;\n  line-height: 1.05;\n}\n\n.oura-sleep-meta {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 3px 8px;\n  justify-content: flex-end;\n  color: #536273;\n  font-size: 9px;\n  text-align: right;\n}\n\n.oura-sleep-score {\n  color: #3f6f8f;\n  font-weight: 650;\n}\n\n.oura-sleep-chart {\n  position: relative;\n  display: grid;\n  gap: 2px;\n  min-height: 46px;\n  padding-top: 16px;\n}\n\n.oura-empty-chart {\n  min-height: 26px;\n  display: grid;\n  place-items: center;\n  border-radius: 6px;\n  background: rgba(63, 111, 143, 0.07);\n  color: #748092;\n  font-size: 10px;\n}\n\n.oura-score-strip {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px 12px;\n  align-items: center;\n  padding-bottom: 4px;\n  border-bottom: 1px solid rgba(17, 24, 39, 0.07);\n}\n\n.oura-score-strip-item {\n  display: inline-flex;\n  gap: 4px;\n  align-items: baseline;\n  min-width: 88px;\n  padding: 1px 2px;\n  color: #445365;\n}\n\n.oura-score-strip-item em {\n  color: #687586;\n  font-style: normal;\n  font-size: 8.5px;\n  font-weight: 600;\n  text-transform: uppercase;\n}\n\n.oura-score-strip-item strong {\n  color: #152633;\n  font-size: 14px;\n  font-weight: 700;\n  line-height: 1;\n}\n\n.oura-score-strip-item small {\n  color: #27789d;\n  font-size: 9px;\n  font-weight: 600;\n}\n\n.oura-score-strip-range {\n  flex: 1 1 180px;\n  min-width: 180px;\n}\n\n.oura-score-strip-status {\n  margin-left: auto;\n  color: #687586;\n  font-size: 9px;\n  line-height: 1.1;\n  white-space: nowrap;\n}\n\n.oura-context-band {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n  gap: 8px;\n  align-items: start;\n  padding-top: 4px;\n  border-top: 1px solid rgba(17, 24, 39, 0.07);\n}\n\n.oura-recovery-row,\n.oura-activity-row {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 3px 8px;\n  align-items: center;\n  padding-top: 4px;\n  border-top: 1px solid rgba(17, 24, 39, 0.07);\n}\n\n.oura-context-band .oura-recovery-row,\n.oura-context-band .oura-activity-row {\n  min-width: 0;\n  padding-top: 0;\n  border-top: 0;\n}\n\n.oura-context-band .oura-row-label {\n  flex: 0 0 100%;\n}\n\n.oura-recovery-metric em {\n  color: #687586;\n  font-style: normal;\n  font-weight: 600;\n}\n\n.oura-recovery-metric {\n  display: inline-grid;\n  gap: 1px;\n  min-width: 56px;\n  padding: 1px 2px;\n  text-align: left;\n}\n\n.oura-recovery-metric strong,\n.oura-activity-row strong {\n  color: #24313d;\n  font-size: 10.5px;\n  font-weight: 650;\n}\n\n.oura-recovery-metric small,\n.oura-activity-row small {\n  color: #687586;\n  font-size: 8.5px;\n}\n\n.oura-activity-row {\n  color: #536273;\n  width: 100%;\n  text-align: left;\n}\n\n.oura-activity-row > span:not(.oura-row-label) {\n  color: #c87a3d;\n  font-weight: 600;\n}\n\n.oura-activity-progress {\n  flex: 1 1 82px;\n  max-width: 132px;\n  height: 5px;\n  overflow: hidden;\n  border-radius: 999px;\n  background: rgba(200, 122, 61, 0.15);\n}\n\n.oura-activity-progress span {\n  display: block;\n  height: 100%;\n  border-radius: inherit;\n  background: rgba(200, 122, 61, 0.75);\n}\n\n.oura-nav-highlight > .rm-block-main {\n  background: rgba(39, 120, 157, 0.10) !important;\n  box-shadow: inset 2px 0 0 rgba(39, 120, 157, 0.55);\n}\n\n.oura-section-card {\n  display: grid;\n  gap: 7px;\n  font-variant-numeric: tabular-nums;\n}\n\n.oura-section-card-head {\n  display: flex;\n  justify-content: space-between;\n  gap: 8px;\n  align-items: baseline;\n}\n\n.oura-section-title {\n  color: #1f2933;\n  font-size: 11px;\n  font-weight: 650;\n  text-transform: uppercase;\n}\n\n.oura-section-score {\n  display: inline-flex;\n  gap: 5px;\n  align-items: baseline;\n}\n\n.oura-section-score strong {\n  color: #152633;\n  font-size: 16px;\n  font-weight: 700;\n  line-height: 1;\n}\n\n.oura-section-score span {\n  color: #27789d;\n  font-size: 10px;\n  font-weight: 600;\n}\n\n.oura-section-mini-chart {\n  display: grid;\n  gap: 2px;\n}\n\n.oura-section-stats {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px 12px;\n}\n\n.oura-section-stats span {\n  display: inline-grid;\n  gap: 1px;\n  min-width: 58px;\n}\n\n.oura-section-stats em,\n.oura-section-stack-legend em {\n  color: #687586;\n  font-size: 9.5px;\n  font-style: normal;\n  font-weight: 600;\n  text-transform: uppercase;\n}\n\n.oura-section-stats strong {\n  color: #24313d;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.oura-section-stats-secondary {\n  padding-top: 5px;\n  border-top: 1px solid rgba(17, 24, 39, 0.06);\n}\n\n.oura-section-drivers {\n  display: grid;\n  gap: 4px;\n}\n\n.oura-section-drivers div {\n  display: grid;\n  grid-template-columns: minmax(108px, 148px) minmax(110px, 1fr) 30px;\n  gap: 7px;\n  align-items: center;\n}\n\n.oura-section-drivers span {\n  color: #394656;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oura-section-drivers i,\n.oura-section-progress,\n.oura-section-stack {\n  overflow: hidden;\n  border-radius: 999px;\n  background: rgba(17, 24, 39, 0.08);\n}\n\n.oura-section-drivers i {\n  height: 6px;\n}\n\n.oura-section-drivers b,\n.oura-section-progress span,\n.oura-section-stack span {\n  display: block;\n  height: 100%;\n  min-width: 2px;\n}\n\n.oura-section-drivers b {\n  border-radius: inherit;\n  background: #27789d;\n}\n\n.oura-section-drivers em {\n  color: #526171;\n  font-style: normal;\n  text-align: right;\n}\n\n.oura-section-progress,\n.oura-section-stack {\n  height: 7px;\n}\n\n.oura-section-progress span {\n  border-radius: inherit;\n  background: rgba(200, 122, 61, 0.76);\n}\n\n.oura-section-progress-label {\n  color: #687586;\n  font-size: 10px;\n}\n\n.oura-section-stack {\n  display: flex;\n}\n\n.oura-section-stack-legend {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 4px 10px;\n}\n\n.oura-section-stack-legend em {\n  display: inline-flex;\n  gap: 4px;\n  align-items: center;\n  text-transform: none;\n}\n\n.oura-section-stack-legend i {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n}\n\n.oura-summary-scores,\n.oura-summary-stats,\n.oura-health-chips {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.oura-summary-stats {\n  margin-top: 6px;\n}\n\n.oura-score-chip,\n.oura-stat-pill,\n.oura-health-chip,\n.oura-state-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  min-height: 26px;\n  padding: 3px 8px;\n  border: 1px solid rgba(17, 24, 39, 0.08);\n  border-radius: 999px;\n  background: rgba(255, 255, 255, 0.72);\n  color: #364252;\n  white-space: nowrap;\n}\n\n.oura-score-chip span,\n.oura-stat-pill span,\n.oura-health-chip span {\n  color: #687586;\n}\n\n.oura-score-chip strong,\n.oura-stat-pill strong,\n.oura-health-chip strong {\n  color: #1f2933;\n  font-weight: 650;\n}\n\n.oura-score-chip-optimal {\n  border-color: rgba(47, 118, 136, 0.16);\n  background: rgba(255, 255, 255, 0.68);\n}\n\n.oura-score-chip-good {\n  border-color: rgba(47, 118, 136, 0.16);\n  background: rgba(255, 255, 255, 0.68);\n}\n\n.oura-score-chip-fair {\n  border-color: rgba(47, 118, 136, 0.16);\n  background: rgba(255, 255, 255, 0.68);\n}\n\n.oura-score-chip-pay-attention {\n  border-color: rgba(47, 118, 136, 0.16);\n  background: rgba(255, 255, 255, 0.68);\n}\n\n.oura-contrib-list {\n  display: grid;\n  gap: 5px;\n}\n\n.oura-contrib-item {\n  display: grid;\n  grid-template-columns: minmax(110px, 160px) minmax(120px, 1fr) 34px;\n  gap: 8px;\n  align-items: center;\n}\n\n.oura-contrib-label {\n  color: #394656;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.oura-contrib-track {\n  height: 7px;\n  overflow: hidden;\n  border-radius: 999px;\n  background: rgba(17, 24, 39, 0.08);\n}\n\n.oura-contrib-fill {\n  display: block;\n  height: 100%;\n  min-width: 2px;\n  border-radius: inherit;\n  background: #27789d;\n}\n\n.oura-contrib-score {\n  color: #526171;\n  font-variant-numeric: tabular-nums;\n  text-align: right;\n}\n\n.oura-stress-stack {\n  margin-top: 7px;\n}\n\n.oura-state-chip {\n  margin-bottom: 2px;\n  font-weight: 600;\n}\n\n.oura-week-report {\n  display: grid;\n  gap: 12px;\n}\n\n.oura-week-section {\n  display: grid;\n  gap: 7px;\n}\n\n.oura-week-title {\n  color: #1f2933;\n  font-size: 12px;\n  font-weight: 650;\n}\n\n.oura-week-sleep-row,\n.oura-week-metric {\n  display: grid;\n  grid-template-columns: 44px minmax(140px, 1fr) minmax(92px, auto);\n  gap: 8px;\n  align-items: center;\n  color: #536273;\n  font-size: 11px;\n}\n\n.oura-week-sleep-row em,\n.oura-week-metric em {\n  color: #687586;\n  font-style: normal;\n  text-align: right;\n}\n\n.oura-week-sleep-track {\n  position: relative;\n  height: 13px;\n  overflow: hidden;\n  border-radius: 999px;\n  background: rgba(63, 111, 143, 0.10);\n}\n\n.oura-week-sleep-track i {\n  position: absolute;\n  top: 3px;\n  height: 7px;\n  border-radius: 999px;\n  background: linear-gradient(90deg, rgba(122, 167, 199, 0.85), rgba(63, 111, 143, 0.95));\n}\n\n.oura-week-metric {\n  grid-template-columns: 72px minmax(140px, 1fr) 62px 78px;\n}\n\n.oura-week-metric strong {\n  color: #24313d;\n  font-size: 12px;\n}\n\n.oura-week-chip-row,\n.oura-week-events {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px 7px;\n}\n\n.oura-week-chip-row span,\n.oura-week-events span {\n  color: #445365;\n  font-size: 11px;\n}\n\n.oura-week-chip-row strong {\n  color: #1f2933;\n}\n\n.oura-week-events em {\n  margin-right: 4px;\n  color: #687586;\n  font-style: normal;\n  font-weight: 600;\n}\n\n.oura-temp-viz {\n  display: grid;\n  gap: 5px;\n}\n\n.oura-temp-track {\n  position: relative;\n  height: 12px;\n  border-radius: 999px;\n  background: linear-gradient(90deg, rgba(63, 111, 143, 0.18), rgba(150, 162, 175, 0.14), rgba(212, 111, 44, 0.18));\n}\n\n.oura-temp-track span,\n.oura-temp-zero {\n  position: absolute;\n  top: 50%;\n  transform: translate(-50%, -50%);\n}\n\n.oura-temp-track span {\n  width: 9px;\n  height: 9px;\n  border: 2px solid #fff;\n  border-radius: 50%;\n  background: #d46f2c;\n  box-shadow: 0 0 0 1px rgba(17, 24, 39, 0.16);\n}\n\n.oura-temp-zero {\n  left: 50%;\n  width: 1px;\n  height: 12px;\n  background: rgba(17, 24, 39, 0.22);\n}\n\n.oura-temp-labels,\n.oura-oxygen-viz {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px 12px;\n  align-items: center;\n  color: #687586;\n  font-size: 11px;\n}\n\n.oura-temp-labels strong,\n.oura-oxygen-viz strong {\n  color: #24313d;\n  font-size: 13px;\n}\n\n.oura-oxygen-viz span {\n  display: inline-grid;\n  gap: 1px;\n  min-width: 90px;\n}\n\n.oura-oxygen-viz em {\n  color: #687586;\n  font-style: normal;\n  font-weight: 600;\n}\n\n.oura-oxygen-viz b {\n  color: #27789d;\n  font-size: 11px;\n}\n\n@media (max-width: 720px) {\n  .oura-component {\n    margin-left: 8px;\n  }\n\n  .oura-readiness-header {\n    grid-template-columns: 1fr;\n    align-items: start;\n  }\n\n  .oura-readiness-context {\n    justify-self: start;\n  }\n\n  .oura-module-header {\n    align-items: start;\n    flex-direction: column;\n  }\n\n  .oura-sleep-meta {\n    justify-content: flex-start;\n    text-align: left;\n  }\n\n  .oura-component-row {\n    grid-template-columns: 1fr;\n    gap: 4px;\n  }\n\n  .oura-week-sleep-row,\n  .oura-week-metric {\n    grid-template-columns: 1fr;\n    gap: 4px;\n  }\n\n  .oura-week-sleep-row em,\n  .oura-week-metric em {\n    text-align: left;\n  }\n\n  .oura-component-stat {\n    text-align: left;\n  }\n\n  .oura-contrib-item {\n    grid-template-columns: minmax(0, 1fr) 34px;\n  }\n\n  .oura-contrib-track {\n    grid-column: 1 / -1;\n    grid-row: 2;\n  }\n\n  .oura-section-drivers div {\n    grid-template-columns: minmax(0, 1fr) 30px;\n  }\n\n  .oura-section-drivers i {\n    grid-column: 1 / -1;\n    grid-row: 2;\n  }\n}\n\n@container (max-width: 520px) {\n  .oura-context-band {\n    grid-template-columns: 1fr;\n    gap: 4px;\n  }\n\n  .oura-readiness-header {\n    grid-template-columns: 1fr;\n    align-items: start;\n  }\n\n  .oura-readiness-context {\n    justify-self: start;\n  }\n\n  .oura-module-header {\n    align-items: start;\n    flex-direction: column;\n  }\n\n  .oura-sleep-meta {\n    justify-content: flex-start;\n    text-align: left;\n  }\n\n  .oura-module-header strong {\n    font-size: 13px;\n  }\n\n  .oura-week-sleep-row,\n  .oura-week-metric {\n    grid-template-columns: 1fr;\n    gap: 4px;\n  }\n\n  .oura-week-sleep-row em,\n  .oura-week-metric em {\n    text-align: left;\n  }\n}\n\n/* --- Partial-day chips: muted placeholders for not-yet-synced metrics --- */\n.oura-score-chip-pending,\n.oura-stat-pill-pending {\n  opacity: 0.55;\n  color: #97a3b1;\n  background: rgba(150, 162, 175, 0.06);\n  border-style: dashed;\n  border-color: rgba(150, 162, 175, 0.30);\n}\n\n.oura-score-chip-pending strong,\n.oura-stat-pill-pending strong {\n  color: #97a3b1;\n  font-weight: 500;\n}\n\n/* --- Δ vs baseline (neutral arrow, no red/green per Oura conventions) --- */\n.oura-chip-delta {\n  margin-left: 6px;\n  color: #6b7280;\n  font-style: normal;\n  font-size: 10.5px;\n  font-variant-numeric: tabular-nums;\n  font-weight: 500;\n}\n\n.oura-chip-delta-significant {\n  color: #364252;\n  font-weight: 600;\n}\n\n/* --- Worst-2 contributors surfaced inline below each chip --- */\n.oura-chip-worst {\n  display: block;\n  width: 100%;\n  margin: 2px 0 0 4px;\n  padding-left: 6px;\n  border-left: 1px solid rgba(150, 162, 175, 0.30);\n  color: #687586;\n  font-size: 10.5px;\n}\n\n.oura-chip-worst span + span::before {\n  content: \" / \";\n  color: #b6bdc7;\n}\n\n/* --- Hypnogram time anchors + stage totals --- */\n.oura-stage-anchors {\n  display: flex;\n  justify-content: space-between;\n  margin-top: 3px;\n  padding: 0 1px;\n  font-size: 9.5px;\n  color: #687586;\n  font-variant-numeric: tabular-nums;\n}\n\n.oura-stage-anchors span {\n  position: relative;\n  padding-top: 3px;\n}\n\n.oura-stage-anchors span::before {\n  content: \"\";\n  position: absolute;\n  top: -3px;\n  width: 1px;\n  height: 5px;\n  background: rgba(63, 111, 143, 0.42);\n}\n\n.oura-stage-anchors span:first-child::before {\n  left: 0;\n}\n\n.oura-stage-anchors span:last-child::before {\n  right: 0;\n}\n\n.oura-sleep-chart .oura-stage-anchors {\n  position: absolute;\n  inset: 0 0 auto 0;\n  z-index: 1;\n  margin-top: 0;\n  color: #24313d;\n  font-size: 10px;\n  font-weight: 600;\n  line-height: 1;\n  pointer-events: none;\n}\n\n.oura-sleep-chart .oura-stage-anchors span {\n  border-radius: 3px;\n  background: rgba(255, 255, 255, 0.78);\n  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72);\n  padding-top: 0;\n}\n\n.oura-sleep-chart .oura-stage-anchors span::before {\n  top: 12px;\n  height: 12px;\n  background: rgba(63, 111, 143, 0.68);\n}\n\n.oura-stage-totals {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px 9px;\n  margin-top: 3px;\n  color: #4b5563;\n  font-size: 10px;\n}\n\n.oura-stage-totals span {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n\n/* --- Page-level weekly surface --- */\n.oura-component-week-summary {\n  max-width: min(780px, 100%);\n}\n";
 
 const log = (...args) => console.log(LOG_PREFIX, ...args);
 const warn = (...args) => console.warn(LOG_PREFIX, ...args);
@@ -1321,6 +1322,83 @@ const escapeHtml = (value) => String(value)
   .replace(/</g, "&lt;")
   .replace(/>/g, "&gt;")
   .replace(/"/g, "&quot;");
+
+function getReactRuntime() {
+  if (typeof window === "undefined") return null;
+  const React = window.React;
+  const ReactDOM = window.ReactDOM;
+  if (!React || !ReactDOM) return null;
+  return { React, ReactDOM };
+}
+
+function reactView(render, fallbackHtml) {
+  return { render, fallbackHtml };
+}
+
+function isReactView(view) {
+  return view && typeof view === "object" && typeof view.render === "function";
+}
+
+function htmlFromView(view) {
+  return isReactView(view) ? view.fallbackHtml : view;
+}
+
+function renderReactView(el, view) {
+  if (!isReactView(view)) return false;
+  const runtimeApi = getReactRuntime();
+  if (!runtimeApi) return false;
+  const { React, ReactDOM } = runtimeApi;
+  try {
+    const element = view.render(React);
+    if (!element) return false;
+    if (typeof ReactDOM.createRoot === "function") {
+      const root = ReactDOM.createRoot(el);
+      runtime.reactRoots.set(el, root);
+      root.render(element);
+    } else if (typeof ReactDOM.render === "function") {
+      ReactDOM.render(element, el);
+      runtime.reactRoots.set(el, { unmount: () => ReactDOM.unmountComponentAtNode?.(el) });
+    } else {
+      return false;
+    }
+    el.dataset.ouraRenderMode = "react";
+    return true;
+  } catch (e) {
+    warn("React visualization render failed; falling back to HTML", e);
+    return false;
+  }
+}
+
+function unmountVisualizationElement(el) {
+  if (!el) return;
+  const root = runtime.reactRoots.get(el);
+  if (root?.unmount) {
+    try {
+      root.unmount();
+    } catch (e) {
+      warn("React visualization unmount failed", e);
+    }
+  } else if (el.dataset?.ouraRenderMode === "react") {
+    try {
+      getReactRuntime()?.ReactDOM?.unmountComponentAtNode?.(el);
+    } catch (e) {
+      warn("legacy React visualization unmount failed", e);
+    }
+  }
+  runtime.reactRoots.delete(el);
+}
+
+function hText(React, value, options = {}) {
+  const text = String(value ?? "");
+  const BlockString = window.roamAlphaAPI?.ui?.react?.BlockString;
+  const shouldRenderRoam = BlockString && /(?:\[\[|\(\(|\*\*|__|#\.)/.test(text);
+  if (!shouldRenderRoam) return text;
+  return React.createElement(
+    "span",
+    { className: options.className || "oura-roam-string" },
+    React.createElement(BlockString, { string: text }),
+  );
+}
 
 function readSettings(extensionAPI) {
   const get = (key) => extensionAPI.settings.get(key);
@@ -2390,7 +2468,10 @@ function cleanupVisualizations() {
   runtime.visualTimer = null;
   runtime.visualObserver?.disconnect();
   runtime.visualObserver = null;
-  document.querySelectorAll(".oura-component").forEach((el) => el.remove());
+  document.querySelectorAll(".oura-component").forEach((el) => {
+    unmountVisualizationElement(el);
+    el.remove();
+  });
 }
 
 function renderOuraVisualizations() {
@@ -2457,9 +2538,184 @@ function renderWeeklySurfaceVisualizations() {
     ].filter(Boolean);
     if (sections.length === 0) return;
     const html = `<div class="oura-week-report">${sections.join("")}</div>`;
-    const signature = JSON.stringify(sections);
-    mountVisualization(container, "week-summary", signature, html);
+    const model = buildWeeklyReportModel(text);
+    const signature = JSON.stringify(model);
+    mountVisualization(container, "week-summary", signature, buildWeeklyReportView(model, html));
   });
+}
+
+function buildWeeklyReportModel(text) {
+  const days = parseWeeklyDays(text);
+  const windows = parseWeeklySleepWindows(text);
+  const minutes = parseWeeklySleepMinutes(text);
+  const sleepRows = windows.length > 0 ? windows.map((window, idx) => ({
+    dayISO: days[idx] || null,
+    label: days[idx] ? shortDateLabel(days[idx]) : `Day ${idx + 1}`,
+    roamLabel: days[idx] ? dayAliasRoamString(days[idx], shortDateLabel(days[idx])) : null,
+    window,
+    asleepMinutes: Number.isFinite(minutes.asleep[idx]) ? minutes.asleep[idx] : null,
+  })) : [];
+  const metrics = Object.fromEntries(WEEKLY_VIZ_METRICS.map(([label, key, color, unit]) => [
+    key,
+    parseWeeklyMetric(text, label, key, color, unit),
+  ]));
+  const drivers = parseWeeklyDriverCounts(text).slice(0, 5).map(([label, count]) => ({
+    label,
+    roamLabel: pageLinkRoamString(label),
+    count,
+  }));
+  const events = parseWeeklyContextEvents(text).slice(0, 5).map(([dayISO, labels]) => ({
+    dayISO,
+    label: shortDateLabel(dayISO),
+    roamLabel: dayAliasRoamString(dayISO, shortDateLabel(dayISO)),
+    labels: labels.map((label) => ({ label, roamLabel: pageLinkRoamString(label) })),
+  }));
+  return { sleepRows, metrics, drivers, events };
+}
+
+function buildWeeklyReportView(model, fallbackHtml) {
+  return reactView((React) => WeeklyReportComponent(React, model), fallbackHtml);
+}
+
+function WeeklyReportComponent(React, model) {
+  const h = React.createElement;
+  const sections = [
+    WeeklySleepTimingComponent(React, model),
+    WeeklyRecoveryComponent(React, model),
+    WeeklyContextComponent(React, model),
+  ].filter(Boolean);
+  if (sections.length === 0) return null;
+  return h("div", { className: "oura-week-report" }, sections);
+}
+
+function WeeklySleepTimingComponent(React, { sleepRows, metrics }) {
+  const h = React.createElement;
+  const sleepScore = metrics.sleep_score;
+  if (!sleepRows?.length && !sleepScore) return null;
+  return h("section", { className: "oura-week-section" }, [
+    h("div", { className: "oura-week-title" }, "Sleep timing"),
+    ...(sleepRows || []).map((row, idx) => WeeklySleepRowComponent(React, { row, key: row.dayISO || idx })),
+    sleepScore ? WeeklyMetricComponent(React, { metric: sleepScore }) : null,
+  ].filter(Boolean));
+}
+
+function WeeklySleepRowComponent(React, { row, key }) {
+  const h = React.createElement;
+  const label = row.roamLabel || row.label;
+  if (!row.window) {
+    return h("div", { className: "oura-week-sleep-row", key }, [
+      h("span", null, hText(React, label)),
+      h("div", { className: "oura-week-sleep-track" }),
+      h("em", null, "—"),
+    ]);
+  }
+  const range = `${row.window.startLabel}-${row.window.endLabel}`;
+  const asleep = Number.isFinite(row.asleepMinutes) ? ` · ${row.asleepMinutes}m asleep` : "";
+  return h("div", { className: "oura-week-sleep-row", key }, [
+    h("span", null, hText(React, label)),
+    h("div", { className: "oura-week-sleep-track" }, h("i", { style: { left: `${row.window.left.toFixed(1)}%`, width: `${row.window.width.toFixed(1)}%` } })),
+    h("em", null, `${range}${asleep}`),
+  ]);
+}
+
+function WeeklyRecoveryComponent(React, { metrics }) {
+  const h = React.createElement;
+  const rows = [metrics.readiness_score, metrics.hrv, metrics.rhr].filter(Boolean);
+  if (rows.length === 0) return null;
+  return h("section", { className: "oura-week-section" }, [
+    h("div", { className: "oura-week-title" }, "Recovery trend"),
+    ...rows.map((metric) => WeeklyMetricComponent(React, { metric })),
+  ]);
+}
+
+function WeeklyMetricComponent(React, { metric }) {
+  const h = React.createElement;
+  if (!metric) return null;
+  const svg = buildSparklineSvg(metric.values, { width: 360, height: 34, stroke: metric.color, fill: `${metric.color}1a` });
+  const chart = ChartWithValueLabelsComponent(React, {
+    svg,
+    labels: [
+      `start ${formatChartValue(metric.values[0], metric.unit)}`,
+      `range ${formatChartValue(metric.min, metric.unit)}-${formatChartValue(metric.max, metric.unit)}`,
+      `now ${formatChartValue(metric.latest, metric.unit)}`,
+    ],
+  });
+  return h("div", { className: "oura-week-metric", key: metric.key }, [
+    h("span", null, hText(React, metric.label)),
+    h("div", null, chart),
+    h("strong", null, formatChartValue(metric.latest, metric.unit)),
+    h("em", null, `${metric.arrow} ${formatChartValue(Math.abs(metric.diff), metric.unit)} over ${metric.values.length}d`),
+  ]);
+}
+
+function WeeklyContextComponent(React, { drivers, events }) {
+  const h = React.createElement;
+  if (!drivers?.length && !events?.length) return null;
+  const driverRows = drivers?.length
+    ? h("div", { className: "oura-week-chip-row" }, drivers.map((driver) => (
+        h("span", { key: driver.label }, [
+          hText(React, driver.roamLabel || driver.label),
+          " ",
+          h("strong", null, driver.count),
+        ])
+      )))
+    : null;
+  const eventRows = events?.length
+    ? h("div", { className: "oura-week-events" }, events.map((event) => (
+        h("span", { key: event.dayISO }, [
+          h("em", null, hText(React, event.roamLabel || event.label)),
+          ...event.labels.flatMap((item, idx) => [
+            idx > 0 ? " / " : "",
+            hText(React, item.roamLabel || item.label),
+          ]),
+        ])
+      )))
+    : null;
+  return h("section", { className: "oura-week-section" }, [
+    h("div", { className: "oura-week-title" }, "Drivers and context"),
+    driverRows,
+    eventRows,
+  ].filter(Boolean));
+}
+
+function parseWeeklyMetric(text, label, key, color, unit) {
+  const line = text.match(new RegExp(`${key}-trend::?\\s*([^\\n]+)`, "i"));
+  if (!line) return null;
+  const values = line[1]
+    .replace(/\s+#\.[A-Za-z][-\w]*.*$/, "")
+    .split(",")
+    .map((s) => s.trim())
+    .map((s) => (s === "" ? null : Number(s)))
+    .filter((n) => Number.isFinite(n));
+  if (values.length < 2) return null;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const latest = values[values.length - 1];
+  const first = values[0];
+  const diff = latest - first;
+  return {
+    label,
+    key,
+    color,
+    unit,
+    values,
+    min,
+    max,
+    latest,
+    first,
+    diff,
+    arrow: diff > 0 ? "↑" : diff < 0 ? "↓" : "→",
+  };
+}
+
+function dayAliasRoamString(dayISO, label = shortDateLabel(dayISO)) {
+  const title = roamPageTitleFromISO(dayISO, window.roamAlphaAPI?.util?.dateToPageTitle);
+  return `[${label}]([[${title}]])`;
+}
+
+function pageLinkRoamString(label) {
+  const clean = String(label || "").replace(/[\[\]]/g, "").trim();
+  return clean ? `[[${clean}]]` : "";
 }
 
 function weeklySleepTimingHtml(text) {
@@ -2610,7 +2866,7 @@ function renderSummaryVisualizations() {
       pending.length > 0 ? `${pending.length} pending: ${pending.join(", ")}` : null,
     ].filter(Boolean);
     const signature = JSON.stringify({ layout: SUMMARY_LAYOUT_VERSION, model, footerParts });
-    mountVisualization(container, "summary", signature, buildDailyReportHtml(model, footerParts));
+    mountVisualization(container, "summary", signature, buildDailyReportView(model, footerParts));
   });
 }
 
@@ -2653,6 +2909,222 @@ function buildDailyReportHtml(model, footerParts) {
     buildSleepModuleHtml(model),
     buildRecoveryActivityBandHtml(model),
   ].filter(Boolean).join("")}</div>`;
+}
+
+function buildDailyReportView(model, footerParts) {
+  return reactView(
+    (React) => DailyReportComponent(React, { model, footerParts }),
+    buildDailyReportHtml(model, footerParts),
+  );
+}
+
+function DailyReportComponent(React, { model, footerParts }) {
+  const h = React.createElement;
+  return h("div", { className: "oura-daily-report" }, [
+    ScoreStripComponent(React, { model, statusParts: footerParts }),
+    SleepModuleComponent(React, { model }),
+    RecoveryActivityBandComponent(React, { model }),
+  ].filter(Boolean));
+}
+
+function summaryNavData(target) {
+  return {
+    "data-oura-summary-target": target,
+    title: `Open ${target} section`,
+  };
+}
+
+function ScoreStripComponent(React, { model, statusParts = [] }) {
+  const h = React.createElement;
+  const items = [
+    SummaryScoreItemComponent(React, { label: "Sleep", score: model.sleepScore, showPending: model.showPending }),
+    SummaryScoreItemComponent(React, { label: "Readiness", score: model.readiness, showPending: model.showPending }),
+    SummaryScoreItemComponent(React, { label: "Activity", score: model.activityScore, showPending: model.showPending }),
+  ].filter(Boolean);
+  if (items.length === 0) return null;
+  const range = model.readiness?.present ? ScoreRangeComponent(React, { value: model.readiness.value, range: model.readinessRange, className: "oura-score-strip-range" }) : null;
+  const status = statusParts.length > 0
+    ? h("div", { className: "oura-score-strip-status" }, statusParts.join(" · "))
+    : null;
+  return h("section", { className: "oura-score-strip" }, [...items, range, status].filter(Boolean));
+}
+
+function SummaryScoreItemComponent(React, { label, score, showPending }) {
+  const h = React.createElement;
+  if (!score?.present) {
+    return showPending
+      ? h("button", {
+          type: "button",
+          className: "oura-score-strip-item oura-score-strip-pending oura-summary-nav",
+          ...summaryNavData(label),
+        }, [
+          h("em", null, hText(React, label)),
+          h("strong", null, "--"),
+          h("small", null, "Pending"),
+        ])
+      : null;
+  }
+  const tier = score.tier || scoreTier(score.value);
+  return h("button", {
+    type: "button",
+    className: `oura-score-strip-item oura-score-strip-${tier} oura-summary-nav`,
+    ...summaryNavData(label),
+  }, [
+    h("em", null, hText(React, label)),
+    h("strong", null, score.value),
+    h("small", null, tierLabel(tier)),
+  ]);
+}
+
+function ScoreRangeComponent(React, { value, range, className }) {
+  if (!range || !Number.isFinite(value)) return null;
+  const h = React.createElement;
+  const low = clamp(range.low, 0, 100);
+  const high = clamp(range.high, 0, 100);
+  const marker = clamp(value, 0, 100);
+  const fillLeft = Math.min(low, high);
+  const fillWidth = Math.max(2, Math.abs(high - low));
+  const content = h("div", { className: "oura-score-range-wrap" }, [
+    h("div", {
+      className: "oura-score-range",
+      "aria-label": `${rangeKindLabel(range)} ${range.low} to ${range.high}; current ${value}`,
+    }, [
+      h("span", { className: "oura-score-range-band", style: { left: `${fillLeft}%`, width: `${fillWidth}%` } }),
+      h("span", { className: "oura-score-range-median", style: { left: `${clamp(range.median ?? value, 0, 100)}%` } }),
+      h("span", { className: "oura-score-range-marker", style: { left: `${marker}%` } }),
+    ]),
+    h("div", { className: "oura-score-range-labels" }, [
+      h("span", null, String(range.low)),
+      h("span", null, String(range.high)),
+    ]),
+  ]);
+  return className ? h("div", { className }, content) : content;
+}
+
+function SleepModuleComponent(React, { model }) {
+  const h = React.createElement;
+  const phase = model.phase;
+  const sleepWindow = model.sleepWindow || {};
+  const phaseAsleep = phase ? asleepDurationFromPhase(phase) : null;
+  const duration = sleepWindow.asleep || phaseAsleep || null;
+  const headline = duration || (model.sleepScore?.present ? `Score ${model.sleepScore.value}` : null);
+  const inBed = sleepWindow.in_bed || null;
+  const timeWindow = sleepWindow.start && sleepWindow.end ? `${sleepWindow.start} -> ${sleepWindow.end}` : "";
+  if (!headline && !phase && !model.showPending) return null;
+  const sleepTimeline = phase
+    ? SleepTimelineComponent(React, { phase, start: sleepWindow.start, end: sleepWindow.end, className: "oura-sleep-chart", width: 640, height: 32, includeTotals: true })
+    : null;
+  return h("section", {
+    className: "oura-sleep-module oura-summary-nav-surface",
+    role: "button",
+    tabIndex: 0,
+    ...summaryNavData("Sleep"),
+  }, [
+    h("div", { className: "oura-module-header" }, [
+      h("div", null, [
+        h("span", { className: "oura-kicker" }, "Sleep"),
+        h("strong", null, `${headline || "Pending"}${duration ? " asleep" : ""}`),
+      ]),
+      h("div", { className: "oura-sleep-meta" }, [
+        inBed ? h("span", null, `${inBed} in bed`) : null,
+        timeWindow ? h("span", null, timeWindow) : null,
+      ].filter(Boolean)),
+    ]),
+    sleepTimeline || h("div", { className: "oura-empty-chart" }, model.sleepScore?.present ? "Waiting for sleep stages" : "Waiting for sleep data"),
+  ]);
+}
+
+function RawHtmlComponent(React, tag, props, html) {
+  return React.createElement(tag, { ...props, dangerouslySetInnerHTML: { __html: html } });
+}
+
+function SleepTimelineComponent(React, { phase, start, end, className, width, height, includeTotals = false }) {
+  if (!phase) return null;
+  const h = React.createElement;
+  const chartClass = className || "oura-sleep-chart";
+  const chart = h("div", { className: chartClass }, [
+    RawHtmlComponent(React, "span", { className: "oura-raw-svg", "aria-hidden": true }, buildSleepStageSvg(phase, { width: width || 640, height: height || 32 })),
+    TimeAnchorsComponent(React, { start, end }),
+  ]);
+  return h(React.Fragment, null, [
+    chart,
+    includeTotals ? StageTotalsComponent(React, { phase }) : null,
+  ]);
+}
+
+function TimeAnchorsComponent(React, { start, end }) {
+  if (!start || !end) return null;
+  const h = React.createElement;
+  return h("div", { className: "oura-stage-anchors", "aria-label": `In-bed window ${start} to ${end}` }, [
+    h("span", { title: "In bed" }, start),
+    h("span", { title: "Out of bed" }, end),
+  ]);
+}
+
+function StageTotalsComponent(React, { phase }) {
+  const h = React.createElement;
+  const items = sleepStageTotalItems(phase);
+  if (items.length === 0) return null;
+  return h("div", { className: "oura-stage-totals" }, items.map(({ label, className, duration }) => (
+    h("span", { key: label }, [
+      h("i", { className: `oura-stage-dot ${className}` }),
+      `${label} ${duration}`,
+    ])
+  )));
+}
+
+function RecoveryActivityBandComponent(React, { model }) {
+  const h = React.createElement;
+  const recovery = RecoveryComponent(React, { model });
+  const activity = ActivitySummaryComponent(React, { model });
+  if (!recovery && !activity) return null;
+  return h("section", { className: "oura-context-band" }, [recovery, activity].filter(Boolean));
+}
+
+function RecoveryComponent(React, { model }) {
+  const h = React.createElement;
+  const stats = [model.hrv, model.rhr].filter((s) => s?.present || model.showPending);
+  if (stats.length === 0) return null;
+  return h("div", { className: "oura-recovery-row" }, [
+    h("button", { type: "button", className: "oura-row-label oura-summary-nav", ...summaryNavData("Readiness") }, "Recovery physiology"),
+    ...stats.map((stat) => {
+      if (!stat.present) {
+        return h("button", { type: "button", className: "oura-recovery-metric oura-metric-pending oura-summary-nav", ...summaryNavData("Sleep"), key: stat.label }, [
+          h("em", null, hText(React, stat.label)),
+          h("strong", null, "—"),
+        ]);
+      }
+      const delta = stat.delta ? h("small", null, `${formatPlainDelta(stat.delta)} vs 7d`) : null;
+      return h("button", { type: "button", className: "oura-recovery-metric oura-summary-nav", ...summaryNavData("Sleep"), key: stat.label }, [
+        h("em", null, hText(React, stat.label)),
+        h("strong", null, hText(React, stat.value)),
+        delta,
+      ]);
+    }),
+  ]);
+}
+
+function ActivitySummaryComponent(React, { model }) {
+  const h = React.createElement;
+  const activity = model.activity || {};
+  const score = model.activityScore;
+  const stepsRaw = activity.steps ?? model.steps?.raw;
+  const scoreValue = activity.score ?? score?.value;
+  const active = activity.active_kcal;
+  const target = activity.target_kcal;
+  if (![stepsRaw, scoreValue, active, target].some((v) => v != null) && !model.showPending) return null;
+  const steps = Number.isFinite(Number(stepsRaw)) ? `${Math.round(Number(stepsRaw)).toLocaleString("en-US")} steps` : "Steps pending";
+  const progress = Number.isFinite(Number(active)) && Number.isFinite(Number(target)) && Number(target) > 0
+    ? [
+        h("div", { className: "oura-activity-progress" }, h("span", { style: { width: `${clamp((Number(active) / Number(target)) * 100, 0, 100).toFixed(1)}%` } })),
+        h("small", null, `${Math.round(Number(active))}/${Math.round(Number(target))} kcal`),
+      ]
+    : [];
+  return h("button", { type: "button", className: "oura-activity-row oura-summary-nav", ...summaryNavData("Activity") }, [
+    h("span", { className: "oura-row-label" }, "Activity today"),
+    h("strong", null, steps),
+    ...progress,
+  ]);
 }
 
 function buildReadinessHeaderHtml(model) {
@@ -2766,7 +3238,17 @@ function renderSleepSectionSummaries() {
     ].filter(Boolean);
     if (!score && stats.length === 0 && !stageChart) return;
     const html = `<section class="oura-section-card oura-section-card-sleep">${sectionHeaderHtml("Sleep", score)}${stageChart}${sectionStatsHtml(stats)}${sectionStatsHtml(quality, "oura-section-stats-secondary")}</section>`;
-    mountVisualization(container, "sleep-section", `${score}|${bedtime}|${stats.map((s) => s.value).join("|")}|${phase}`, html);
+    const view = buildSectionCardView({
+      kind: "sleep",
+      title: "Sleep",
+      score,
+      parts: [
+        { type: "sleepTimeline", phase, start, end, className: "oura-sleep-chart oura-sleep-chart-section", width: 640, height: 32, includeTotals: true },
+        { type: "stats", stats },
+        { type: "stats", stats: quality, className: "oura-section-stats-secondary" },
+      ],
+    }, html);
+    mountVisualization(container, "sleep-section", `${score}|${bedtime}|${stats.map((s) => s.value).join("|")}|${phase}`, view);
   });
 }
 
@@ -2784,7 +3266,16 @@ function renderReadinessSectionSummaries() {
       .slice(0, 3);
     if (!score && stats.length === 0 && drivers.length === 0) return;
     const html = `<section class="oura-section-card oura-section-card-readiness">${sectionHeaderHtml("Readiness", score)}${sectionStatsHtml(stats)}${sectionDriverRowsHtml(drivers)}</section>`;
-    mountVisualization(container, "readiness-section", `${score}|${stats.map((s) => s.value).join("|")}|${JSON.stringify(drivers)}`, html);
+    const view = buildSectionCardView({
+      kind: "readiness",
+      title: "Readiness",
+      score,
+      parts: [
+        { type: "stats", stats },
+        { type: "drivers", rows: drivers },
+      ],
+    }, html);
+    mountVisualization(container, "readiness-section", `${score}|${stats.map((s) => s.value).join("|")}|${JSON.stringify(drivers)}`, view);
   });
 }
 
@@ -2804,10 +3295,21 @@ function renderActivitySectionSummaries() {
     const progress = Number.isFinite(active) && Number.isFinite(target) && target > 0
       ? `<div class="oura-section-progress"><span style="width:${clamp((active / target) * 100, 0, 100).toFixed(1)}%"></span></div><div class="oura-section-progress-label">${active}/${target} kcal target</div>`
       : "";
-    const loadHtml = activityStackHtml(text);
+    const loadRows = activityStackRows(text);
+    const loadHtml = durationStackHtml(loadRows);
     if (!score && stats.length === 0 && !progress && !loadHtml) return;
     const html = `<section class="oura-section-card oura-section-card-activity">${sectionHeaderHtml("Activity", score)}${sectionStatsHtml(stats)}${progress}${loadHtml}</section>`;
-    mountVisualization(container, "activity-section", `${score}|${stats.map((s) => s.value).join("|")}|${active}|${target}|${loadHtml}`, html);
+    const view = buildSectionCardView({
+      kind: "activity",
+      title: "Activity",
+      score,
+      parts: [
+        { type: "stats", stats },
+        { type: "progress", active, target, label: "kcal target" },
+        { type: "durationStack", rows: loadRows },
+      ],
+    }, html);
+    mountVisualization(container, "activity-section", `${score}|${stats.map((s) => s.value).join("|")}|${active}|${target}|${loadHtml}`, view);
   });
 }
 
@@ -2822,10 +3324,20 @@ function renderVitalsSectionSummaries() {
       sectionStat("SpO2", spo2),
       sectionStat("Stress", stress),
     ].filter(Boolean);
-    const loadHtml = stressStackHtml(text);
+    const loadRows = stressStackRows(text);
+    const loadHtml = durationStackHtml(loadRows);
     if (stats.length === 0 && !loadHtml) return;
     const html = `<section class="oura-section-card oura-section-card-vitals">${sectionHeaderHtml("Vitals", null)}${sectionStatsHtml(stats)}${loadHtml}</section>`;
-    mountVisualization(container, "vitals-section", `${JSON.stringify(stats)}|${loadHtml}`, html);
+    const view = buildSectionCardView({
+      kind: "vitals",
+      title: "Vitals",
+      score: null,
+      parts: [
+        { type: "stats", stats },
+        { type: "durationStack", rows: loadRows },
+      ],
+    }, html);
+    mountVisualization(container, "vitals-section", `${JSON.stringify(stats)}|${loadHtml}`, view);
   });
 }
 
@@ -2846,6 +3358,108 @@ function sectionStatsHtml(stats, className = "") {
   if (!stats?.length) return "";
   const cls = className ? ` oura-section-stats ${className}` : " oura-section-stats";
   return `<div class="${cls.trim()}">${stats.map((stat) => `<span><em>${escapeHtml(stat.label)}</em><strong>${escapeHtml(stat.value)}</strong></span>`).join("")}</div>`;
+}
+
+function buildSectionCardView(config, fallbackHtml) {
+  return reactView((React) => SectionCardComponent(React, config), fallbackHtml);
+}
+
+function SectionCardComponent(React, { kind, title, score, parts = [] }) {
+  const h = React.createElement;
+  const renderedParts = parts.map((part) => SectionPartComponent(React, part)).filter(Boolean);
+  if (!score && renderedParts.length === 0) return null;
+  return h("section", { className: `oura-section-card oura-section-card-${kind}` }, [
+    SectionHeaderComponent(React, { title, score }),
+    ...renderedParts,
+  ]);
+}
+
+function SectionHeaderComponent(React, { title, score }) {
+  const h = React.createElement;
+  const numeric = firstNumber(score);
+  const scoreNode = Number.isFinite(numeric)
+    ? h("div", { className: "oura-section-score" }, [
+        h("strong", null, numeric),
+        h("span", null, tierLabel(scoreTier(numeric))),
+      ])
+    : null;
+  return h("div", { className: "oura-section-card-head" }, [
+    h("span", { className: "oura-section-title" }, hText(React, title)),
+    scoreNode,
+  ]);
+}
+
+function SectionPartComponent(React, part) {
+  if (part.type === "sleepTimeline") {
+    return SleepTimelineComponent(React, part);
+  }
+  if (part.type === "stats") {
+    return SectionStatsComponent(React, part);
+  }
+  if (part.type === "drivers") {
+    return SectionDriversComponent(React, part);
+  }
+  if (part.type === "progress") {
+    return SectionProgressComponent(React, part);
+  }
+  if (part.type === "durationStack") {
+    return DurationStackComponent(React, part);
+  }
+  return null;
+}
+
+function SectionStatsComponent(React, { stats, className = "" }) {
+  if (!stats?.length) return null;
+  const h = React.createElement;
+  const cls = className ? `oura-section-stats ${className}` : "oura-section-stats";
+  return h("div", { className: cls }, stats.map((stat) => (
+    h("span", { key: stat.label }, [
+      h("em", null, hText(React, stat.label)),
+      h("strong", null, hText(React, stat.value)),
+    ])
+  )));
+}
+
+function SectionDriversComponent(React, { rows }) {
+  if (!rows?.length) return null;
+  const h = React.createElement;
+  return h("div", { className: "oura-section-drivers" }, rows.map(([label, score]) => (
+    h("div", { key: label }, [
+      h("span", null, hText(React, label)),
+      h("i", null, h("b", { style: { width: `${clamp(score, 0, 100)}%` } })),
+      h("em", null, score),
+    ])
+  )));
+}
+
+function SectionProgressComponent(React, { active, target, label }) {
+  if (!Number.isFinite(active) || !Number.isFinite(target) || target <= 0) return null;
+  const h = React.createElement;
+  return h(React.Fragment, null, [
+    h("div", { className: "oura-section-progress" }, h("span", { style: { width: `${clamp((active / target) * 100, 0, 100).toFixed(1)}%` } })),
+    h("div", { className: "oura-section-progress-label" }, `${active}/${target} ${label}`),
+  ]);
+}
+
+function DurationStackComponent(React, { rows }) {
+  const parts = durationStackParts(rows);
+  if (!parts.length) return null;
+  const h = React.createElement;
+  return h(React.Fragment, null, [
+    h("div", { className: "oura-section-stack" }, parts.map((part) => (
+      h("span", {
+        key: part.label,
+        title: part.label,
+        style: { width: `${part.pct.toFixed(2)}%`, background: part.color },
+      })
+    ))),
+    h("div", { className: "oura-section-stack-legend" }, parts.map((part) => (
+      h("em", { key: part.label }, [
+        h("i", { style: { background: part.color } }),
+        `${part.label} ${formatComponentDuration(part.seconds)}`,
+      ])
+    ))),
+  ]);
 }
 
 function sectionDriverRowsHtml(rows) {
@@ -2877,33 +3491,180 @@ function formatIntegerValue(value) {
   return Number.isFinite(n) ? Math.round(n).toLocaleString("en-US") : value;
 }
 
-function activityStackHtml(text) {
-  return durationStackHtml([
+function activityStackRows(text) {
+  return [
     ["High", parseDurationLine(text, "High activity"), "#c65c39"],
     ["Medium", parseDurationLine(text, "Medium activity"), "#df9a3d"],
     ["Low", parseDurationLine(text, "Low activity"), "#6cae75"],
     ["Sedentary", parseDurationLine(text, "Sedentary"), "#9ca3af"],
     ["Resting", parseDurationLine(text, "Resting"), "#7aa7c7"],
-  ]);
+  ];
+}
+
+function activityStackHtml(text) {
+  return durationStackHtml(activityStackRows(text));
+}
+
+function stressStackRows(text) {
+  return [
+    ["High stress", parseDurationLine(text, "High stress"), "#8b7db8"],
+    ["High recovery", parseDurationLine(text, "High recovery"), "#6aa695"],
+  ];
 }
 
 function stressStackHtml(text) {
-  return durationStackHtml([
-    ["High stress", parseDurationLine(text, "High stress"), "#8b7db8"],
-    ["High recovery", parseDurationLine(text, "High recovery"), "#6aa695"],
-  ]);
+  return durationStackHtml(stressStackRows(text));
+}
+
+function durationStackParts(rows) {
+  const parts = rows.filter(([, seconds]) => seconds > 0);
+  const total = parts.reduce((sum, [, seconds]) => sum + seconds, 0);
+  if (!total) return [];
+  return parts.map(([label, seconds, color]) => ({
+    label,
+    seconds,
+    color,
+    pct: (seconds / total) * 100,
+  }));
 }
 
 function durationStackHtml(rows) {
-  const parts = rows.filter(([, seconds]) => seconds > 0);
-  const total = parts.reduce((sum, [, seconds]) => sum + seconds, 0);
-  if (!total) return "";
-  const segments = parts.map(([label, seconds, color]) => {
-    const pct = (seconds / total) * 100;
-    return `<span title="${escapeHtml(label)}" style="width:${pct.toFixed(2)}%;background:${color}"></span>`;
+  const parts = durationStackParts(rows);
+  if (!parts.length) return "";
+  const segments = parts.map((part) => {
+    return `<span title="${escapeHtml(part.label)}" style="width:${part.pct.toFixed(2)}%;background:${part.color}"></span>`;
   }).join("");
-  const legend = parts.map(([label, seconds, color]) => `<em><i style="background:${color}"></i>${escapeHtml(label)} ${formatComponentDuration(seconds)}</em>`).join("");
+  const legend = parts.map((part) => `<em><i style="background:${part.color}"></i>${escapeHtml(part.label)} ${formatComponentDuration(part.seconds)}</em>`).join("");
   return `<div class="oura-section-stack">${segments}</div><div class="oura-section-stack-legend">${legend}</div>`;
+}
+
+function stackLegendHtml(rows, stackClass = "oura-stack", legendClass = "oura-component-legend", segmentClass = "oura-stack-segment", legendUsesEm = false) {
+  const parts = durationStackParts(rows);
+  if (!parts.length) return "";
+  const segments = parts.map((part) => (
+    `<span class="${segmentClass}" title="${escapeHtml(part.label)}" style="width:${part.pct.toFixed(2)}%;background:${part.color}"></span>`
+  )).join("");
+  const legend = parts.map((part) => {
+    const inner = `<i style="background:${part.color}"></i>${escapeHtml(part.label)} ${formatComponentDuration(part.seconds)}`;
+    return legendUsesEm ? `<em>${inner}</em>` : `<span>${inner}</span>`;
+  }).join("");
+  return `<div class="${stackClass}">${segments}</div><div class="${legendClass}">${legend}</div>`;
+}
+
+function StackLegendView(rows, options = {}) {
+  const fallbackHtml = stackLegendHtml(
+    rows,
+    options.stackClass || "oura-stack",
+    options.legendClass || "oura-component-legend",
+    options.segmentClass || "oura-stack-segment",
+    Boolean(options.legendUsesEm),
+  );
+  return reactView((React) => StackLegendComponent(React, { rows, ...options }), fallbackHtml);
+}
+
+function StackLegendComponent(React, { rows, stackClass = "oura-stack", legendClass = "oura-component-legend", segmentClass = "oura-stack-segment", legendUsesEm = false }) {
+  const parts = durationStackParts(rows);
+  if (!parts.length) return null;
+  const h = React.createElement;
+  const LegendTag = legendUsesEm ? "em" : "span";
+  return h(React.Fragment, null, [
+    h("div", { className: stackClass }, parts.map((part) => (
+      h("span", {
+        key: part.label,
+        className: segmentClass,
+        title: part.label,
+        style: { width: `${part.pct.toFixed(2)}%`, background: part.color },
+      })
+    ))),
+    h("div", { className: legendClass }, parts.map((part) => (
+      h(LegendTag, { key: part.label }, [
+        h("i", { style: { background: part.color } }),
+        `${part.label} ${formatComponentDuration(part.seconds)}`,
+      ])
+    ))),
+  ]);
+}
+
+function ContributorListView(rows, fallbackHtml) {
+  return reactView((React) => ContributorListComponent(React, { rows }), fallbackHtml);
+}
+
+function ContributorListComponent(React, { rows }) {
+  if (!rows?.length) return null;
+  const h = React.createElement;
+  return h("div", { className: "oura-contrib-list" }, rows.map(([label, score]) => (
+    h("div", { className: "oura-contrib-item", key: label }, [
+      h("div", { className: "oura-contrib-label" }, hText(React, label)),
+      h("div", { className: "oura-contrib-track", "aria-hidden": true }, h("span", { className: "oura-contrib-fill", style: { width: `${clamp(score, 0, 100)}%` } })),
+      h("div", { className: "oura-contrib-score" }, score),
+    ])
+  )));
+}
+
+function StressView(model, fallbackHtml) {
+  return reactView((React) => StressComponent(React, model), fallbackHtml);
+}
+
+function StressComponent(React, { state, rows }) {
+  const h = React.createElement;
+  return h(React.Fragment, null, [
+    state ? h("div", { className: "oura-state-chip" }, hText(React, state)) : null,
+    StackLegendComponent(React, { rows, stackClass: "oura-stack oura-stress-stack", legendClass: "oura-component-legend" }),
+  ].filter(Boolean));
+}
+
+function TemperatureView(model, fallbackHtml) {
+  return reactView((React) => TemperatureComponent(React, model), fallbackHtml);
+}
+
+function TemperatureComponent(React, { deviation, trend, marker }) {
+  const h = React.createElement;
+  return h("div", { className: "oura-temp-viz" }, [
+    h("div", { className: "oura-temp-track" }, [
+      h("i", { className: "oura-temp-zero" }),
+      h("span", { style: { left: `${marker.toFixed(1)}%` } }),
+    ]),
+    h("div", { className: "oura-temp-labels" }, [
+      h("span", null, "-1.5°C"),
+      h("strong", null, Number.isFinite(deviation) ? `${formatSignedNumber(deviation, 2)}°C` : "—"),
+      h("span", null, "+1.5°C"),
+      Number.isFinite(trend) ? h("span", null, `trend ${formatSignedNumber(trend, 2)}°C`) : null,
+    ].filter(Boolean)),
+  ]);
+}
+
+function OxygenView(model, fallbackHtml) {
+  return reactView((React) => OxygenComponent(React, model), fallbackHtml);
+}
+
+function OxygenComponent(React, { spo2, bdi, status }) {
+  const h = React.createElement;
+  return h("div", { className: "oura-oxygen-viz" }, [
+    h("span", null, [
+      h("em", null, "SpO2"),
+      h("strong", null, Number.isFinite(spo2) ? `${spo2.toFixed(spo2 % 1 === 0 ? 0 : 1)}%` : "—"),
+    ]),
+    h("span", null, [
+      h("em", null, "Breathing disturbances"),
+      h("strong", null, Number.isFinite(bdi) ? bdi : "—"),
+    ]),
+    h("b", null, hText(React, status)),
+  ]);
+}
+
+function HealthChipsView(chips, fallbackHtml) {
+  return reactView((React) => HealthChipsComponent(React, { chips }), fallbackHtml);
+}
+
+function HealthChipsComponent(React, { chips }) {
+  if (!chips?.length) return null;
+  const h = React.createElement;
+  return h("div", { className: "oura-health-chips" }, chips.map(([label, value]) => (
+    h("span", { className: "oura-health-chip", key: label }, [
+      h("span", null, hText(React, label)),
+      h("strong", null, hText(React, value)),
+    ])
+  )));
 }
 
 function buildRecoveryActivityBandHtml(model) {
@@ -2990,20 +3751,28 @@ function renderSleepStageVisualizations() {
 }
 
 function buildStageTotalsHtml(phase) {
-  if (!phase) return "";
+  const parts = sleepStageTotalItems(phase)
+    .map(({ label, className, duration }) => (
+      `<span><i class="oura-stage-dot ${className}"></i>${escapeHtml(label)} ${escapeHtml(duration)}</span>`
+    )).join("");
+  return parts ? `<div class="oura-stage-totals">${parts}</div>` : "";
+}
+
+function sleepStageTotalItems(phase) {
+  if (!phase) return [];
   const { totals } = parseSleepPhaseString(phase);
-  const order = [
+  return [
     ["Deep", "deep"],
     ["REM", "rem"],
     ["Light", "light"],
     ["Awake", "awake"],
-  ];
-  const parts = order
+  ]
     .filter(([label]) => totals[label] > 0)
-    .map(([label, className]) => (
-      `<span><i class="oura-stage-dot ${className}"></i>${label} ${escapeHtml(fmtSecondsAsDuration(totals[label]) || "")}</span>`
-    )).join("");
-  return parts ? `<div class="oura-stage-totals">${parts}</div>` : "";
+    .map(([label, className]) => ({
+      label,
+      className,
+      duration: fmtSecondsAsDuration(totals[label]) || "",
+    }));
 }
 
 function renderTrendVisualizations() {
@@ -3013,17 +3782,17 @@ function renderTrendVisualizations() {
     const rows = [];
     const hrSeries = parseSeriesBlock(text, "heart-rate-series");
     const hrvSeries = parseSeriesBlock(text, "hrv-series");
-    if (hrSeries.length >= 2) rows.push(seriesRow("Overnight HR", hrSeries, "bpm", "#27789d"));
+    if (hrSeries.length >= 2) rows.push(seriesRowData("Overnight HR", hrSeries, "bpm", "#27789d"));
     else {
       const summary = parseMetricSummary(text, "Heart rate");
-      if (summary) rows.push(rangeRow("Overnight HR", summary, "bpm", "#27789d"));
+      if (summary) rows.push(rangeRowData("Overnight HR", summary, "bpm", "#27789d"));
     }
-    if (hrvSeries.length >= 2) rows.push(seriesRow("HRV", hrvSeries, "ms", "#7e67c5"));
+    if (hrvSeries.length >= 2) rows.push(seriesRowData("HRV", hrvSeries, "ms", "#7e67c5"));
     else {
       const summary = parseMetricSummary(text, "HRV");
-      if (summary) rows.push(rangeRow("HRV", summary, "ms", "#7e67c5"));
+      if (summary) rows.push(rangeRowData("HRV", summary, "ms", "#7e67c5"));
     }
-    if (rows.length > 0) mountVisualization(container, "trends", rows.join("|"), rows.join(""));
+    if (rows.length > 0) mountVisualization(container, "trends", JSON.stringify(rows), chartRowsView(rows));
   });
 }
 
@@ -3033,9 +3802,11 @@ function renderHeartRateVisualizations() {
     const series = parseSeriesBlock(text, "heart-rate-series");
     const summary = parseMetricSummary(text, "Heart rate");
     if (series.length >= 2) {
-      mountVisualization(container, "heart-rate", series.join(","), seriesRow("Day HR", series, "bpm", "#d46f2c"));
+      const row = seriesRowData("Day HR", series, "bpm", "#d46f2c");
+      mountVisualization(container, "heart-rate", JSON.stringify(row), chartRowsView([row]));
     } else if (summary) {
-      mountVisualization(container, "heart-rate", JSON.stringify(summary), rangeRow("Day HR", summary, "bpm", "#d46f2c"));
+      const row = rangeRowData("Day HR", summary, "bpm", "#d46f2c");
+      mountVisualization(container, "heart-rate", JSON.stringify(row), chartRowsView([row]));
     }
   });
 }
@@ -3043,23 +3814,10 @@ function renderHeartRateVisualizations() {
 function renderActivityLoadVisualizations() {
   selectOuraBlocks("oura-data-activity").forEach((container) => {
     const text = blockText(container);
-    const parts = [
-      ["High", parseDurationLine(text, "High activity"), "#c65c39"],
-      ["Medium", parseDurationLine(text, "Medium activity"), "#df9a3d"],
-      ["Low", parseDurationLine(text, "Low activity"), "#6cae75"],
-      ["Sedentary", parseDurationLine(text, "Sedentary"), "#9ca3af"],
-      ["Resting", parseDurationLine(text, "Resting"), "#7aa7c7"],
-    ].filter(([, seconds]) => seconds > 0);
-    const total = parts.reduce((sum, [, seconds]) => sum + seconds, 0);
-    if (!total) return;
-    const segments = parts.map(([label, seconds, color]) => {
-      const pct = (seconds / total) * 100;
-      return `<span class="oura-stack-segment" title="${escapeHtml(label)}" style="width:${pct.toFixed(2)}%;background:${color}"></span>`;
-    }).join("");
-    const legend = parts.map(([label, seconds, color]) => (
-      `<span><i style="background:${color}"></i>${escapeHtml(label)} ${formatComponentDuration(seconds)}</span>`
-    )).join("");
-    mountVisualization(container, "activity-load", parts.map(([label, seconds]) => `${label}:${seconds}`).join("|"), `<div class="oura-stack">${segments}</div><div class="oura-component-legend">${legend}</div>`);
+    const rows = activityStackRows(text);
+    const parts = durationStackParts(rows);
+    if (!parts.length) return;
+    mountVisualization(container, "activity-load", JSON.stringify(parts), StackLegendView(rows));
   });
 }
 
@@ -3072,7 +3830,7 @@ function renderContributorVisualizations() {
       const width = clamp(score, 0, 100);
       return `<div class="oura-contrib-item"><div class="oura-contrib-label">${escapeHtml(label)}</div><div class="oura-contrib-track" aria-hidden="true"><span class="oura-contrib-fill" style="width:${width}%"></span></div><div class="oura-contrib-score">${score}</div></div>`;
     }).join("")}</div>`;
-    mountVisualization(container, "contributors", JSON.stringify(rows), html);
+    mountVisualization(container, "contributors", JSON.stringify(rows), ContributorListView(rows, html));
   });
 }
 
@@ -3082,25 +3840,12 @@ function renderStressVisualizations() {
     const state = text.match(/Day stress::?\s*([A-Za-z]+)/i)?.[1]?.trim()
       || text.match(/Stress state::?\s*([A-Za-z]+)/i)?.[1]?.trim()
       || null;
-    const parts = [
-      ["High stress", parseDurationLine(text, "High stress"), "#8b7db8"],
-      ["High recovery", parseDurationLine(text, "High recovery"), "#6aa695"],
-    ].filter(([, seconds]) => seconds > 0);
+    const rows = stressStackRows(text);
+    const parts = durationStackParts(rows);
     if (!state && parts.length === 0) return;
-    const total = parts.reduce((sum, [, seconds]) => sum + seconds, 0);
-    const stack = total > 0
-      ? `<div class="oura-stack oura-stress-stack">${parts.map(([label, seconds, color]) => {
-          const pct = (seconds / total) * 100;
-          return `<span class="oura-stack-segment" title="${escapeHtml(label)}" style="width:${pct.toFixed(2)}%;background:${color}"></span>`;
-        }).join("")}</div>`
-      : "";
-    const legend = parts.length > 0
-      ? `<div class="oura-component-legend">${parts.map(([label, seconds, color]) => (
-          `<span><i style="background:${color}"></i>${escapeHtml(label)} ${formatComponentDuration(seconds)}</span>`
-        )).join("")}</div>`
-      : "";
+    const stack = stackLegendHtml(rows, "oura-stack oura-stress-stack", "oura-component-legend", "oura-stack-segment", false);
     const stateChip = state ? `<div class="oura-state-chip">${escapeHtml(state)}</div>` : "";
-    mountVisualization(container, "stress", JSON.stringify({ state, parts: parts.map(([label, seconds]) => [label, seconds]) }), `${stateChip}${stack}${legend}`);
+    mountVisualization(container, "stress", JSON.stringify({ state, parts }), StressView({ state, rows }, `${stateChip}${stack}`));
   });
 }
 
@@ -3113,7 +3858,7 @@ function renderTemperatureVisualizations() {
     const marker = Number.isFinite(deviation) ? clamp(((deviation + 1.5) / 3) * 100, 0, 100) : 50;
     const trendHtml = Number.isFinite(trend) ? `<span>trend ${formatSignedNumber(trend, 2)}°C</span>` : "";
     const html = `<div class="oura-temp-viz"><div class="oura-temp-track"><i class="oura-temp-zero"></i><span style="left:${marker.toFixed(1)}%"></span></div><div class="oura-temp-labels"><span>-1.5°C</span><strong>${Number.isFinite(deviation) ? formatSignedNumber(deviation, 2) + "°C" : "—"}</strong><span>+1.5°C</span>${trendHtml}</div></div>`;
-    mountVisualization(container, "temperature", JSON.stringify({ deviation, trend }), html);
+    mountVisualization(container, "temperature", JSON.stringify({ deviation, trend }), TemperatureView({ deviation, trend, marker }, html));
   });
 }
 
@@ -3125,7 +3870,7 @@ function renderOxygenVisualizations() {
     if (!Number.isFinite(spo2) && !Number.isFinite(bdi)) return;
     const status = Number.isFinite(bdi) ? oxygenStatus(bdi) : "Recorded";
     const html = `<div class="oura-oxygen-viz"><span><em>SpO2</em><strong>${Number.isFinite(spo2) ? `${spo2.toFixed(spo2 % 1 === 0 ? 0 : 1)}%` : "—"}</strong></span><span><em>Breathing disturbances</em><strong>${Number.isFinite(bdi) ? bdi : "—"}</strong></span><b>${escapeHtml(status)}</b></div>`;
-    mountVisualization(container, "oxygen", JSON.stringify({ spo2, bdi, status }), html);
+    mountVisualization(container, "oxygen", JSON.stringify({ spo2, bdi, status }), OxygenView({ spo2, bdi, status }, html));
   });
 }
 
@@ -3159,7 +3904,7 @@ function renderMyHealthVisualizations() {
     const html = `<div class="oura-health-chips">${chips.map(([label, value]) => (
       `<span class="oura-health-chip"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></span>`
     )).join("")}</div>`;
-    mountVisualization(container, "my-health", JSON.stringify(chips), html);
+    mountVisualization(container, "my-health", JSON.stringify(chips), HealthChipsView(chips, html));
   });
 }
 
@@ -3450,12 +4195,86 @@ function chartWithValueLabels(svg, labels) {
   return `<div class="oura-chart-with-labels">${svg}<div class="oura-chart-labels"><span>${left}</span><span>${center}</span><span>${right}</span></div></div>`;
 }
 
+function ChartWithValueLabelsComponent(React, { svg, labels }) {
+  if (!svg) return null;
+  const h = React.createElement;
+  const [left, center, right] = labels.map((label) => String(label || ""));
+  return h("div", { className: "oura-chart-with-labels" }, [
+    RawHtmlComponent(React, "span", { className: "oura-raw-svg", "aria-hidden": true }, svg),
+    h("div", { className: "oura-chart-labels" }, [
+      h("span", null, left),
+      h("span", null, center),
+      h("span", null, right),
+    ]),
+  ]);
+}
+
 function formatChartValue(value, unit = "") {
   const n = Number(value);
   if (!Number.isFinite(n)) return "—";
   const decimals = Math.abs(n % 1) > 0.05 ? 1 : 0;
   const text = n.toFixed(decimals);
   return unit && unit !== "score" ? `${text} ${unit}` : text;
+}
+
+function chartRowsView(rows) {
+  const fallbackHtml = rows.map(chartRowHtml).join("");
+  return reactView((React) => ChartRowsComponent(React, { rows }), fallbackHtml);
+}
+
+function ChartRowsComponent(React, { rows }) {
+  return React.createElement(React.Fragment, null, rows.map((row) => ChartRowComponent(React, { row })));
+}
+
+function ChartRowComponent(React, { row }) {
+  const h = React.createElement;
+  const svg = row.type === "series"
+    ? buildSparklineSvg(row.values, { width: 520, height: 48, stroke: row.color, fill: `${row.color}1a` })
+    : buildRangeBarSvg(row.summary, { width: 520, height: 28, stroke: row.color });
+  const labels = row.type === "series"
+    ? [
+        `start ${formatChartValue(row.values[0], row.unit)}`,
+        `range ${formatChartValue(row.min, row.unit)}-${formatChartValue(row.max, row.unit)}`,
+        `latest ${formatChartValue(row.latest, row.unit)}`,
+      ]
+    : [
+        `min ${formatChartValue(row.summary.min, row.unit)}`,
+        `avg ${formatChartValue(row.summary.avg, row.unit)}`,
+        `max ${formatChartValue(row.summary.max, row.unit)}`,
+      ];
+  const stat = row.type === "series"
+    ? h("div", { className: "oura-component-stat" }, [
+        `${row.avg.toFixed(1)} ${row.unit} avg`,
+        h("br"),
+        h("span", null, `${formatChartValue(row.min, row.unit)}-${formatChartValue(row.max, row.unit)}`),
+      ])
+    : h("div", { className: "oura-component-stat" }, [
+        `${row.summary.avg.toFixed(1)} ${row.unit} avg`,
+        h("br"),
+        h("span", null, `${formatChartValue(row.summary.min, row.unit)}-${formatChartValue(row.summary.max, row.unit)}`),
+      ]);
+  return h("div", { className: "oura-component-row", key: `${row.label}-${row.type}` }, [
+    h("div", { className: "oura-component-label" }, hText(React, row.label)),
+    h("div", { className: "oura-component-chart" }, ChartWithValueLabelsComponent(React, { svg, labels })),
+    stat,
+  ]);
+}
+
+function seriesRowData(label, values, unit, color) {
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const avg = values.reduce((sum, n) => sum + n, 0) / values.length;
+  const latest = values[values.length - 1];
+  return { type: "series", label, values, unit, color, min, max, avg, latest };
+}
+
+function rangeRowData(label, summary, unit, color) {
+  return { type: "range", label, summary, unit, color };
+}
+
+function chartRowHtml(row) {
+  if (row.type === "series") return seriesRow(row.label, row.values, row.unit, row.color);
+  return rangeRow(row.label, row.summary, row.unit, row.color);
 }
 
 function seriesRow(label, values, unit, color) {
@@ -3493,14 +4312,18 @@ function formatComponentDuration(seconds) {
   return h > 0 ? `${h}h${m ? ` ${m}m` : ""}` : `${m}m`;
 }
 
-function mountVisualization(container, kind, signature, html) {
+function mountVisualization(container, kind, signature, view) {
   const existing = Array.from(container.children)
     .find((child) => child.classList?.contains("oura-component") && child.dataset.ouraKind === kind);
-  if (existing?.dataset.ouraSignature === signature && existing.innerHTML === html) {
+  const fallbackHtml = htmlFromView(view) || "";
+  if (existing?.dataset.ouraSignature === signature) {
     if (kind === "summary") wireSummaryNavigation(existing);
     return;
   }
-  existing?.remove();
+  if (existing) {
+    unmountVisualizationElement(existing);
+    existing.remove();
+  }
   const main = Array.from(container.children).find((child) => child.classList?.contains("rm-block-main"))
     || container.querySelector(".rm-block-main");
   if (!main) return;
@@ -3508,7 +4331,7 @@ function mountVisualization(container, kind, signature, html) {
   el.className = `oura-component oura-component-${kind}`;
   el.dataset.ouraKind = kind;
   el.dataset.ouraSignature = signature;
-  el.innerHTML = html;
+  if (!renderReactView(el, view)) el.innerHTML = fallbackHtml;
   main.insertAdjacentElement("afterend", el);
   if (kind === "summary") wireSummaryNavigation(el);
 }

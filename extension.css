@@ -148,6 +148,20 @@
   pointer-events: none;
 }
 
+.oura-raw-svg {
+  display: block;
+  min-width: 0;
+}
+
+.oura-roam-string,
+.oura-roam-string > * {
+  display: inline !important;
+}
+
+.oura-roam-string .rm-block-separator {
+  display: none !important;
+}
+
 .oura-component-row {
   display: grid;
   grid-template-columns: 84px minmax(160px, 1fr) 96px;
