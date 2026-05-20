@@ -1851,9 +1851,11 @@ async function ensureWeeklyTable(weeklyUid, ouraPageUid, byDay) {
   if (existingTable) {
     await reconcileNode(existingTable, desiredTable, null, true);
     await updateBlockOpenState(existingTable.uid, false);
+    await collapseTableSurfaceChildren(existingTable.uid, true);
   } else {
     const tableUid = await createNodeRecursive(weeklyUid, desiredTable, "last");
     await updateBlockOpenState(tableUid, false);
+    await collapseTableSurfaceChildren(tableUid, true);
   }
 }
 
@@ -2069,14 +2071,19 @@ async function collapseManagedDetailSections(dayRootUid, dayISO) {
   }
 }
 
-async function collapseTableSurfaceChildren(parentUid) {
+async function collapseTableSurfaceChildren(parentUid, insideTableSurface = false) {
+  return collapseTableSurfaceTree(parentUid, insideTableSurface);
+}
+
+async function collapseTableSurfaceTree(parentUid, insideTableSurface) {
   const children = getBasicTreeByParentUid(parentUid);
   for (const child of children) {
     const key = stableLineKey(child.text);
-    if (key === "Daily metrics" || key === "Weekly metrics") {
+    const nextInsideTableSurface = insideTableSurface || key === "Daily metrics" || key === "Weekly metrics";
+    if (child.children?.length && nextInsideTableSurface) {
       await updateBlockOpenState(child.uid, false);
     }
-    if (child.children?.length) await collapseTableSurfaceChildren(child.uid);
+    if (child.children?.length) await collapseTableSurfaceTree(child.uid, nextInsideTableSurface);
   }
 }
 
