@@ -1,0 +1,8 @@
+{
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-extension.mjs",
+    "test": "node --test",
+    "check": "node scripts/build-extension.mjs && node --check plugin/extension.js && node --check plugin/extension.source.js && node --check plugin/oura-core.js && node --check scripts/serve-plugin.mjs && node --test"
+  }
+}

@@ -1,0 +1,2764 @@
+import {
+  DEFAULT_OURA_PAGE,
+  SYNC_INTERVAL_MS,
+  buildDayMarkdown,
+  buildRangeBarSvg,
+  buildOuraByDay,
+  buildSleepStageSvg,
+  buildSparklineSvg,
+  buildWeeklySurfaceMarkdown,
+  computeBaselinesForWindow,
+  computeRangesForWindow,
+  dateFromISODate,
+  dateRangeToOuraDateTimeParams,
+  fmtSecondsAsDuration,
+  formatLocalISODate,
+  managedRootKey,
+  parseMarkdownTree,
+  parseNumericSeries,
+  parseSleepPhaseString,
+  roamPageTitleFromISO,
+  scoreTier,
+  stripDotClassTags,
+} from "./oura-core.js";
+
+const OURA_BASE = "https://api.ouraring.com/v2/usercollection";
+const LOG_PREFIX = "[oura]";
+const DEFAULT_DAYS_TO_SYNC = 7;
+const MAX_DAYS_TO_SYNC = 90;
+const DEFAULT_BACKFILL_DAYS = 90;
+const MAX_BACKFILL_DAYS = 730;
+const OURA_FETCH_CHUNK_DAYS = 30;
+const HEARTBEAT_STALE_MS = 6 * 60 * 1000;
+const SYNC_TICK_MS = 60 * 1000;
+const SUMMARY_LAYOUT_VERSION = 4;
+const ROAM_MUTATION_WINDOW_MS = 60_000;
+const ROAM_MUTATION_LIMIT = 1500;
+const ROAM_MUTATION_HEADROOM = 100;
+const ROAM_MUTATION_BURST_WINDOW_MS = 2_000;
+const ROAM_MUTATION_BURST_LIMIT = 50;
+const ROAM_MUTATION_RETRY_PAD_MS = 1_000;
+const MIN_MUTATION_WAIT_MS = 50;
+const YIELD_BATCH_SIZE = 25;
+const DETAIL_SECTIONS_COLLAPSED_ON_CREATE = new Set([
+  "Views",
+  "Daily metrics",
+  "Weekly metrics",
+  "Sleep",
+  "Readiness",
+  "Activity",
+  "Vitals",
+  "My Health",
+  "Workouts",
+  "Tags",
+]);
+
+const DAILY_METRICS_TABLE_GROUPS = [
+  {
+    label: "Sleep",
+    rows: [
+      ["Sleep score", "Sleep Score"],
+      ["Total sleep", "Total sleep"],
+      ["Time in bed", "Time in bed"],
+      ["Bedtime", "Bedtime"],
+      ["In bed at", "In bed at"],
+      ["Out of bed at", "Out of bed at"],
+      ["Deep sleep", "Deep sleep"],
+      ["REM sleep", "REM sleep"],
+      ["Light sleep", "Light sleep"],
+      ["Awake", "Awake"],
+      ["Efficiency", "Efficiency"],
+      ["Latency", "Latency"],
+      ["Avg breath", "Avg breath"],
+    ],
+  },
+  {
+    label: "Readiness",
+    rows: [
+      ["Readiness score", "Readiness Score"],
+      ["HRV", "HRV"],
+      ["Resting HR", "Resting HR"],
+      ["Temperature deviation", "Temperature deviation"],
+      ["Temperature trend", "Temperature trend"],
+    ],
+  },
+  {
+    label: "Activity",
+    rows: [
+      ["Activity score", "Activity Score"],
+      ["Steps", "Steps"],
+      ["Distance", "Distance"],
+      ["Active calories", "Active calories"],
+      ["Target calories", "Target calories"],
+      ["Total calories", "Total calories"],
+    ],
+  },
+  {
+    label: "Vitals",
+    rows: [
+      ["Avg HR", "Avg HR"],
+      ["SpO2 average", "SpO2 average"],
+      ["Day stress", "Day stress"],
+      ["High stress", "High stress"],
+      ["High recovery", "High recovery"],
+    ],
+  },
+  {
+    label: "Health",
+    rows: [
+      ["Resilience", "Resilience"],
+      ["Cardiovascular age", "Cardiovascular age"],
+      ["VO2 max", "VO2 max"],
+    ],
+  },
+];
+
+const runtime = {
+  extensionAPI: null,
+  syncInProgress: false,
+  intervalId: null,
+  initialTimerId: null,
+  observer: null,
+  visualObserver: null,
+  visualTimer: null,
+  summaryNavClickHandler: null,
+  summaryNavKeyHandler: null,
+  slashLabels: [],
+  registeredCallout: false,
+  styleEl: null,
+  mutationCount: 0,
+  mutationTimestamps: [],
+  dnpObserverTimer: null,
+  lastDnpAutoSyncAt: 0,
+  lastSyncAt: null,
+};
+
+const BASELINE_DELTA_THRESHOLDS = {
+  sleep_score: 5,
+  readiness_score: 5,
+  activity_score: 5,
+  hrv: 5,
+  rhr: 3,
+  steps: 2000,
+};
+
+const CHIP_BASELINE_KEYS = {
+  Sleep: "sleep_score",
+  Readiness: "readiness_score",
+  Activity: "activity_score",
+  HRV: "hrv",
+  RHR: "rhr",
+  Steps: "steps",
+};
+
+const BUNDLED_EXTENSION_CSS = "";
+
+const log = (...args) => console.log(LOG_PREFIX, ...args);
+const warn = (...args) => console.warn(LOG_PREFIX, ...args);
+const err = (...args) => console.error(LOG_PREFIX, ...args);
+
+const escapeHtml = (value) => String(value)
+  .replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;");
+
+function readSettings(extensionAPI) {
+  const get = (key) => extensionAPI.settings.get(key);
+  const interval = get("syncInterval") || "1h";
+  const syncOnOpenRaw = get("syncOnOpenToday");
+  const syncOnOpenToday = syncOnOpenRaw == null
+    ? ["12h", "24h", "Manual"].includes(interval)
+    : asBool(syncOnOpenRaw, false);
+  return {
+    token: get("token") || "",
+    pageTitle: get("ouraPageTitle") || DEFAULT_OURA_PAGE,
+    embedOnDaily: asBool(get("embedOnDaily"), true),
+    embedPosition: get("embedPosition") || "bottom",
+    syncInterval: interval,
+    syncOnOpenToday,
+    staleThresholdMin: asNumber(get("staleThresholdMin"), 60),
+    daysToSync: clamp(asNumber(get("daysToSync"), DEFAULT_DAYS_TO_SYNC), 1, MAX_DAYS_TO_SYNC),
+    backfillDays: clamp(asNumber(get("backfillDays"), DEFAULT_BACKFILL_DAYS), 1, MAX_BACKFILL_DAYS),
+    registerCalloutType: asBool(get("registerCalloutType"), true),
+    includeHeartRate: asBool(get("includeHeartRate"), true),
+    includeSpo2: asBool(get("includeSpo2"), true),
+    includeStress: asBool(get("includeStress"), true),
+    includeResilience: asBool(get("includeResilience"), true),
+    includeCardiovascularAge: asBool(get("includeCardiovascularAge"), true),
+    includeVo2Max: asBool(get("includeVo2Max"), true),
+    debugLogs: asBool(get("debugLogs"), false),
+  };
+}
+
+function asBool(value, fallback) {
+  if (value == null || value === "") return fallback;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") return ["true", "yes", "1", "on"].includes(value.toLowerCase());
+  return Boolean(value);
+}
+
+function asNumber(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function showStatusMessage(message, type = "info") {
+  const setStatus = window.roamAlphaAPI?.ui?.mainWindow?.setStatusMessage;
+  if (typeof setStatus === "function") {
+    setStatus({ message, type });
+    return;
+  }
+  if (type === "error") err(message);
+  else if (type === "warning") warn(message);
+  else log(message);
+}
+
+function isBrowserOffline() {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+function injectExtensionCss() {
+  if (!BUNDLED_EXTENSION_CSS.trim()) return;
+  const id = "oura-roam-extension-css";
+  document.getElementById(id)?.remove();
+  const style = document.createElement("style");
+  style.id = id;
+  style.textContent = BUNDLED_EXTENSION_CSS;
+  document.head.appendChild(style);
+  runtime.styleEl = style;
+}
+
+function removeExtensionCss() {
+  runtime.styleEl?.remove();
+  document.getElementById("oura-roam-extension-css")?.remove();
+  runtime.styleEl = null;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resetMutationPacing() {
+  runtime.mutationCount = 0;
+  runtime.mutationTimestamps = [];
+}
+
+async function yieldToMain() {
+  if (globalThis.scheduler?.yield) {
+    await globalThis.scheduler.yield();
+    return;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function isRoamMutationLimitError(e) {
+  return String(e?.message || e).includes("maximum mutation rate limit exceeded");
+}
+
+function parseMutationWindowFromError(e) {
+  const match = String(e?.message || e).match(/(\d+)\s+per\s+(\d+)\s+milliseconds/i);
+  const windowMs = Number(match?.[2]);
+  return Number.isFinite(windowMs) && windowMs > 0 ? windowMs : ROAM_MUTATION_WINDOW_MS;
+}
+
+async function mutateRoam(action) {
+  await waitForMutationBudget();
+  if (runtime.mutationCount > 0 && runtime.mutationCount % YIELD_BATCH_SIZE === 0) {
+    await yieldToMain();
+  }
+
+  try {
+    const result = await action();
+    recordMutation();
+    return result;
+  } catch (e) {
+    if (!isRoamMutationLimitError(e)) throw e;
+    const retryMs = mutationLimitRetryDelay(e);
+    warn(`Roam mutation limit reached; waiting ${Math.ceil(retryMs / 1000)} seconds before retrying.`);
+    showStatusMessage(`Oura sync paused for Roam's mutation limit. It will resume in about ${Math.ceil(retryMs / 1000)} seconds.`, "warning");
+    await sleep(retryMs);
+    resetMutationPacing();
+    await waitForMutationBudget();
+    const result = await action();
+    recordMutation();
+    return result;
+  }
+}
+
+function pruneMutationTimestamps(now = Date.now()) {
+  runtime.mutationTimestamps = runtime.mutationTimestamps
+    .filter((ts) => now - ts < ROAM_MUTATION_WINDOW_MS);
+}
+
+function nextMutationBudgetDelay(now = Date.now()) {
+  pruneMutationTimestamps(now);
+  const safeLimit = ROAM_MUTATION_LIMIT - ROAM_MUTATION_HEADROOM;
+  const windowFull = runtime.mutationTimestamps.length >= safeLimit;
+  const recent = runtime.mutationTimestamps
+    .filter((ts) => now - ts < ROAM_MUTATION_BURST_WINDOW_MS);
+  const burstFull = recent.length >= ROAM_MUTATION_BURST_LIMIT;
+  if (!windowFull && !burstFull) return 0;
+
+  const windowWait = windowFull
+    ? ROAM_MUTATION_WINDOW_MS - (now - runtime.mutationTimestamps[0])
+    : 0;
+  const burstWait = burstFull
+    ? ROAM_MUTATION_BURST_WINDOW_MS - (now - recent[0])
+    : 0;
+  return Math.max(windowWait, burstWait, MIN_MUTATION_WAIT_MS) + 25;
+}
+
+function mutationLimitRetryDelay(e) {
+  return parseMutationWindowFromError(e) + ROAM_MUTATION_RETRY_PAD_MS;
+}
+
+async function waitForMutationBudget() {
+  while (true) {
+    const waitMs = nextMutationBudgetDelay();
+    if (waitMs <= 0) return;
+    await sleep(waitMs);
+  }
+}
+
+function recordMutation() {
+  runtime.mutationCount += 1;
+  runtime.mutationTimestamps.push(Date.now());
+}
+
+async function ouraFetch(token, path, params = {}, { optional = false } = {}) {
+  const proxyBase = window.roamAlphaAPI?.constants?.corsAnywhereProxyUrl;
+  if (!proxyBase) throw new Error("Roam CORS proxy URL not available; are you in Roam?");
+
+  const all = [];
+  let nextToken;
+  do {
+    const reqParams = new URLSearchParams(params);
+    if (nextToken) reqParams.set("next_token", nextToken);
+    const reqUrl = `${proxyBase}/${OURA_BASE}${path}?${reqParams.toString()}`;
+    const resp = await fetchWithRetry(reqUrl, { headers: { Authorization: `Bearer ${token}` } });
+    if (!resp.ok) {
+      const body = await resp.text();
+      const message = `Oura ${path} failed: ${resp.status} ${body.slice(0, 200)}`;
+      if (optional) {
+        warn(message);
+        return all;
+      }
+      throw new Error(message);
+    }
+    const json = await resp.json();
+    if (Array.isArray(json.data)) all.push(...json.data);
+    nextToken = json.next_token;
+  } while (nextToken);
+  return all;
+}
+
+async function fetchWithRetry(url, init) {
+  let resp = await fetch(url, init);
+  if (resp.status !== 429) return resp;
+  const retryAfter = Number(resp.headers.get("retry-after"));
+  const waitMs = Number.isFinite(retryAfter) ? retryAfter * 1000 : 2000;
+  await sleep(waitMs);
+  resp = await fetch(url, init);
+  return resp;
+}
+
+async function fetchOuraWindow(token, startISO, endISO, settings) {
+  if (settings.debugLogs) log(`fetching ${startISO} to ${endISO}`);
+  const dateParams = { start_date: startISO, end_date: endISO };
+  const [
+    dailySleep,
+    dailyReadiness,
+    dailyActivity,
+    sleepDetail,
+    workouts,
+    tags,
+    dailySpo2,
+    dailyStress,
+    dailyResilience,
+    dailyCardiovascularAge,
+    vo2Max,
+    heartrate,
+  ] = await Promise.all([
+    ouraFetch(token, "/daily_sleep", dateParams),
+    ouraFetch(token, "/daily_readiness", dateParams),
+    ouraFetch(token, "/daily_activity", dateParams),
+    ouraFetch(token, "/sleep", dateParams),
+    ouraFetch(token, "/workout", dateParams, { optional: true }),
+    ouraFetch(token, "/enhanced_tag", dateParams, { optional: true }),
+    settings.includeSpo2 ? ouraFetch(token, "/daily_spo2", dateParams, { optional: true }) : [],
+    settings.includeStress ? ouraFetch(token, "/daily_stress", dateParams, { optional: true }) : [],
+    settings.includeResilience ? ouraFetch(token, "/daily_resilience", dateParams, { optional: true }) : [],
+    settings.includeCardiovascularAge ? ouraFetch(token, "/daily_cardiovascular_age", dateParams, { optional: true }) : [],
+    settings.includeVo2Max ? ouraFetch(token, "/vO2_max", dateParams, { optional: true }) : [],
+    settings.includeHeartRate ? fetchHeartrate(token, startISO, endISO) : [],
+  ]);
+
+  return buildOuraByDay({
+    dailySleep,
+    dailyReadiness,
+    dailyActivity,
+    sleepDetail,
+    workouts,
+    tags,
+    dailySpo2,
+    dailyStress,
+    dailyResilience,
+    dailyCardiovascularAge,
+    vo2Max,
+    heartrate,
+  });
+}
+
+function addDaysISO(dayISO, offset) {
+  const date = dateFromISODate(dayISO);
+  if (!date) return dayISO;
+  date.setDate(date.getDate() + offset);
+  return formatLocalISODate(date);
+}
+
+function splitOuraDateRange(startISO, endISO, chunkDays = OURA_FETCH_CHUNK_DAYS) {
+  const ranges = [];
+  let cursor = startISO;
+  while (cursor <= endISO) {
+    const candidateEnd = addDaysISO(cursor, chunkDays - 1);
+    const chunkEnd = candidateEnd < endISO ? candidateEnd : endISO;
+    ranges.push([cursor, chunkEnd]);
+    cursor = addDaysISO(chunkEnd, 1);
+  }
+  return ranges;
+}
+
+function mergeOuraByDay(target, source) {
+  for (const [dayISO, dayData] of Object.entries(source || {})) {
+    target[dayISO] = { ...(target[dayISO] || {}), ...dayData };
+  }
+  return target;
+}
+
+async function fetchOuraWindowChunked(token, startISO, endISO, settings) {
+  const chunks = splitOuraDateRange(startISO, endISO);
+  if (chunks.length <= 1) return fetchOuraWindow(token, startISO, endISO, settings);
+  const merged = {};
+  for (const [chunkStart, chunkEnd] of chunks) {
+    mergeOuraByDay(merged, await fetchOuraWindow(token, chunkStart, chunkEnd, settings));
+  }
+  return merged;
+}
+
+async function fetchHeartrate(token, startISO, endISO) {
+  const params = dateRangeToOuraDateTimeParams(startISO, endISO);
+  if (!params) return [];
+  return ouraFetch(token, "/heartrate", params, { optional: true });
+}
+
+function q(query, ...inputs) {
+  return window.roamAlphaAPI.data.q(query, ...inputs);
+}
+
+function getPageUidByTitle(title) {
+  return q(`
+    [:find ?u .
+     :in $ ?title
+     :where
+       [?p :node/title ?title]
+       [?p :block/uid ?u]]
+  `, title) || null;
+}
+
+function configuredOuraPageUid() {
+  const settings = runtime.extensionAPI ? readSettings(runtime.extensionAPI) : { pageTitle: DEFAULT_OURA_PAGE };
+  const cachedUid = runtime.extensionAPI?.settings?.get("ouraPageUid") || null;
+  if (cachedUid && pageTitleByUid(cachedUid)) return cachedUid;
+  return getPageUidByTitle(settings.pageTitle);
+}
+
+function getBasicTreeByParentUid(parentUid) {
+  const rows = q(`
+    [:find ?string ?uid ?order
+     :in $ ?parentUid
+     :where
+       [?parent :block/uid ?parentUid]
+       [?parent :block/children ?child]
+       [?child :block/string ?string]
+       [?child :block/uid ?uid]
+       [?child :block/order ?order]]
+  `, parentUid) || [];
+  return rows
+    .map(([text, uid, order]) => ({
+      text: text || "",
+      uid,
+      order: order || 0,
+      children: getBasicTreeByParentUid(uid),
+    }))
+    .sort((a, b) => a.order - b.order);
+}
+
+function findDayBlocksOnOuraPage(ouraPageUid, dayISO) {
+  return getBasicTreeByParentUid(ouraPageUid)
+    .filter((node) => node.children?.some((child) => dayISOFromOuraDateMarker(child.text) === dayISO));
+}
+
+function indexDayBlocksOnOuraPage(ouraPageUid) {
+  const roots = getBasicTreeByParentUid(ouraPageUid);
+  const byDay = new Map();
+  for (const root of roots) {
+    const dayISO = root.children?.map((child) => dayISOFromOuraDateMarker(child.text)).find(Boolean);
+    if (!dayISO) continue;
+    const existing = byDay.get(dayISO) || [];
+    existing.push(root);
+    byDay.set(dayISO, existing);
+  }
+  return byDay;
+}
+
+function dayISOFromOuraDateMarker(text) {
+  const clean = stripDotClassTags(String(text || ""));
+  return clean.match(/^oura-date::?\s*(\d{4}-\d{2}-\d{2})$/i)?.[1] || null;
+}
+
+async function ensureOuraPage(title) {
+  const cachedUid = runtime.extensionAPI?.settings?.get("ouraPageUid") || null;
+  if (cachedUid) {
+    const cachedTitle = pageTitleByUid(cachedUid);
+    if (cachedTitle) {
+      if (cachedTitle !== title) {
+        log(`Oura page UID ${cachedUid} resolves to "${cachedTitle}", expected "${title}". Reusing the cached UID (page may have been renamed).`);
+      }
+      return cachedUid;
+    }
+  }
+  let uid = getPageUidByTitle(title);
+  if (!uid) {
+    uid = window.roamAlphaAPI.util.generateUID();
+    await mutateRoam(() => window.roamAlphaAPI.data.page.create({ page: { title, uid } }));
+    log("created Oura page", title, uid);
+  }
+  try {
+    await runtime.extensionAPI?.settings?.set("ouraPageUid", uid);
+  } catch (e) {
+    warn("could not persist ouraPageUid", e);
+  }
+  return uid;
+}
+
+function pageTitleByUid(uid) {
+  return q(`
+    [:find ?t .
+     :in $ ?uid
+     :where
+       [?p :block/uid ?uid]
+       [?p :node/title ?t]]
+  `, uid) || null;
+}
+
+async function writeDayBlock(ouraPageUid, dayISO, dayMarkdown, dayIndex) {
+  const root = parseMarkdownTree(dayMarkdown)[0];
+  if (!root) return null;
+
+  const matches = dayIndex?.get(dayISO) || findDayBlocksOnOuraPage(ouraPageUid, dayISO);
+  const existing = matches[matches.length - 1];
+  if (matches.length > 1) {
+    warn(`found ${matches.length} Oura blocks for ${dayISO}; updating the latest and leaving older blocks untouched`);
+  }
+
+  if (!existing) {
+    const uid = await createNodeRecursive(ouraPageUid, root, "last");
+    if (dayIndex) dayIndex.set(dayISO, [{ ...root, uid, order: Number.MAX_SAFE_INTEGER }]);
+    return uid;
+  }
+
+  await reconcileNode(existing, root, dayISO, false);
+  await collapseManagedDetailSections(existing.uid, dayISO);
+  return existing.uid;
+}
+
+function findManagedChildUid(parentUid, key, dayISO) {
+  const child = getBasicTreeByParentUid(parentUid)
+    .find((node) => managedRootKey(node.text, dayISO) === key);
+  return child?.uid || null;
+}
+
+const WEEKLY_TABLE_METRIC_GROUPS = [
+  {
+    label: "Sleep",
+    rows: [
+      ["Sleep", "Sleep Score"],
+      ["Total sleep", "Total sleep"],
+      ["Time in bed", "Time in bed"],
+    ],
+  },
+  {
+    label: "Readiness",
+    rows: [
+      ["Readiness", "Readiness Score"],
+      ["HRV", "HRV"],
+      ["RHR", "Resting HR"],
+    ],
+  },
+  {
+    label: "Activity",
+    rows: [
+      ["Activity", "Activity Score"],
+      ["Steps", "Steps"],
+    ],
+  },
+  {
+    label: "Vitals",
+    rows: [
+      ["Avg HR", "Avg HR"],
+      ["SpO2", "SpO2 average"],
+      ["Stress", "Day stress"],
+    ],
+  },
+];
+
+async function ensureWeeklySurface(ouraPageUid, byDay, baselinesByDay) {
+  const md = buildWeeklySurfaceMarkdown(byDay, baselinesByDay, { days: 7 });
+  if (!md) return;
+  const desired = parseMarkdownTree(md)[0];
+  if (!desired) return;
+  const existing = getBasicTreeByParentUid(ouraPageUid).find(
+    (node) => stripDotClassTags(node.text || "") === "This week",
+  );
+  let weeklyUid;
+  if (existing) {
+    await reconcileNode(existing, desired, null, true);
+    await moveBlock(existing.uid, ouraPageUid, 0);
+    await updateBlockOpenState(existing.uid, true);
+    weeklyUid = existing.uid;
+  } else {
+    weeklyUid = await createNodeRecursive(ouraPageUid, desired, 0);
+  }
+  if (weeklyUid) await ensureWeeklyTable(weeklyUid, ouraPageUid, byDay);
+}
+
+async function ensureWeeklyTable(weeklyUid, ouraPageUid, byDay) {
+  const dates = Object.keys(byDay).sort().slice(-7);
+  if (dates.length < 2) return;
+  const dayIndex = indexDayBlocksOnOuraPage(ouraPageUid);
+  const metricUids = {};
+  for (const dayISO of dates) {
+    const roots = dayIndex.get(dayISO) || [];
+    const root = roots[roots.length - 1];
+    if (!root) continue;
+    const nodes = flattenTree(getBasicTreeByParentUid(root.uid));
+    metricUids[dayISO] = {};
+    const weeklyRows = WEEKLY_TABLE_METRIC_GROUPS.flatMap((group) => group.rows);
+    for (const [, key] of weeklyRows) {
+      const node = nodes.find((n) => metricValueFromSource(n.text, key) != null);
+      if (node) {
+        const value = metricValueFromSource(node.text, key);
+        metricUids[dayISO][key] = { uid: node.uid, value: tableDisplayValue(key, value) };
+      }
+    }
+  }
+
+  const dateLabels = dates.map((d) => formatWeeklyDateLabel(d));
+  const lines = ["- Weekly metrics"];
+  for (const group of WEEKLY_TABLE_METRIC_GROUPS) {
+    const rows = group.rows.filter(([, key]) => dates.some((dayISO) => metricUids[dayISO]?.[key]));
+    if (rows.length === 0) continue;
+    lines.push(`  - ${group.label}`);
+    lines.push("    - {{[[table]]}}");
+    let prefix = "      - Metric";
+    lines.push(prefix);
+    for (const dateLabel of dateLabels) {
+      prefix = " ".repeat(prefix.indexOf("-") + 4) + "- " + dateLabel;
+      lines.push(prefix);
+    }
+    for (const [label, key] of rows) {
+      let rowPrefix = "      - " + label;
+      lines.push(rowPrefix);
+      for (const dayISO of dates) {
+        const entry = metricUids[dayISO]?.[key];
+        const cell = entry ? roamAlias(entry.value, entry.uid) : "—";
+        rowPrefix = " ".repeat(rowPrefix.indexOf("-") + 4) + "- " + cell;
+        lines.push(rowPrefix);
+      }
+    }
+  }
+  if (lines.length === 1) return;
+  const tableMd = lines.join("\n");
+  const desiredTable = parseMarkdownTree(tableMd)[0];
+  if (!desiredTable) return;
+  const existingTable = getBasicTreeByParentUid(weeklyUid).find(
+    (n) => stripDotClassTags(n.text || "") === "Weekly metrics",
+  );
+  if (existingTable) {
+    await reconcileNode(existingTable, desiredTable, null, true);
+    await updateBlockOpenState(existingTable.uid, false);
+  } else {
+    const tableUid = await createNodeRecursive(weeklyUid, desiredTable, "last");
+    await updateBlockOpenState(tableUid, false);
+  }
+}
+
+function formatWeeklyDateLabel(dayISO) {
+  const d = dateFromISODate(dayISO);
+  if (!d) return dayISO;
+  return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+async function cleanupLegacyDnpAffordances(dayISO) {
+  const dateToPageTitle = window.roamAlphaAPI?.util?.dateToPageTitle;
+  const dnpTitle = roamPageTitleFromISO(dayISO, dateToPageTitle);
+  const pageUid = getPageUidByTitle(dnpTitle);
+  if (!pageUid) return;
+  for (const node of getBasicTreeByParentUid(pageUid)) {
+    if (hasDotClassTag(node.text || "", "oura-dnp-affordances")) {
+      await deleteBlockByUid(node.uid);
+    }
+  }
+}
+
+async function ensureDayViews(dayRootUid, dayISO) {
+  const desiredRoot = parseMarkdownTree(buildDayViewsMarkdown(dayRootUid))[0];
+  if (!desiredRoot) return;
+
+  const existing = getBasicTreeByParentUid(dayRootUid)
+    .find((node) => managedRootKey(node.text, dayISO) === "Views");
+  let viewsUid = existing?.uid;
+  if (existing) {
+    await reconcileNode(existing, desiredRoot, dayISO, true);
+  } else {
+    viewsUid = await createNodeRecursive(dayRootUid, desiredRoot, 2);
+  }
+  if (viewsUid) await updateBlockOpenState(viewsUid, false);
+  if (viewsUid) await collapseTableSurfaceChildren(viewsUid);
+}
+
+function buildDayViewsMarkdown(dayRootUid) {
+  const groups = dailyMetricTableGroups(dayRootUid);
+  const lines = ["- Views #.oura-section #.oura-views"];
+  if (groups.length === 0) return lines.join("\n");
+  lines.push("  - Daily metrics");
+  for (const group of groups) {
+    lines.push(`    - ${group.label}`);
+    lines.push("      - {{[[table]]}}");
+    lines.push("        - Metric");
+    lines.push("          - Value");
+    for (const [label, value, uid] of group.rows) {
+      lines.push(`        - ${label}`);
+      lines.push(`          - ${roamAlias(value, uid)}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function dailyMetricTableGroups(dayRootUid) {
+  const nodes = flattenTree(getBasicTreeByParentUid(dayRootUid));
+  const groups = [];
+  for (const group of DAILY_METRICS_TABLE_GROUPS) {
+    const rows = [];
+    for (const [label, key] of group.rows) {
+      const source = nodes.find((node) => metricValueFromSource(node.text, key) != null);
+      if (!source) continue;
+      const value = metricValueFromSource(source.text, key);
+      rows.push([label, tableDisplayValue(key, value), source.uid]);
+    }
+    if (rows.length > 0) {
+      groups.push({ label: group.label, rows });
+    }
+  }
+  return groups;
+}
+
+function flattenTree(nodes, acc = []) {
+  for (const node of nodes) {
+    acc.push(node);
+    flattenTree(node.children || [], acc);
+  }
+  return acc;
+}
+
+function metricValueFromSource(text, key) {
+  const clean = stripDotClassTags(text);
+  const escaped = escapeRegExp(key);
+  const match = clean.match(new RegExp(`^${escaped}::\\s*(.+)$`))
+    || clean.match(new RegExp(`^${escaped}:\\s*(.+)$`));
+  return match?.[1]?.trim() || null;
+}
+
+function tableDisplayValue(key, value) {
+  if (key === "HRV") {
+    return unitDisplayValue(value, "ms");
+  }
+  if (key === "Resting HR" || key === "Avg HR") {
+    return unitDisplayValue(value, "bpm");
+  }
+  if (key === "Steps") {
+    const n = Number(String(value).replace(/,/g, ""));
+    if (Number.isFinite(n)) return Math.round(n).toLocaleString("en-US");
+  }
+  return value;
+}
+
+function unitDisplayValue(value, unit) {
+  const text = String(value).trim();
+  if (!text || text.includes(unit)) return text;
+  return `${text} ${unit}`;
+}
+
+function roamAlias(label, uid) {
+  return `[${String(label).replace(/]/g, "\\]")}](((${uid})))`;
+}
+
+async function reconcileNode(existingNode, desiredNode, dayISO, deleteUnmatchedChildren) {
+  if (existingNode.text !== desiredNode.text) {
+    await updateBlockString(existingNode.uid, desiredNode.text);
+  }
+  const existingChildren = getBasicTreeByParentUid(existingNode.uid);
+  const used = new Set();
+
+  for (let i = 0; i < desiredNode.children.length; i += 1) {
+    const desiredChild = desiredNode.children[i];
+    const match = findMatchingChild(desiredChild, existingChildren, used, dayISO);
+    const childDeleteUnmatched = deleteUnmatchedChildren || Boolean(managedRootKey(desiredChild.text, dayISO));
+    if (match) {
+      used.add(match.uid);
+      if (match.order !== i) {
+        await moveBlock(match.uid, existingNode.uid, i);
+      }
+      await reconcileNode(match, desiredChild, dayISO, childDeleteUnmatched);
+    } else {
+      const newUid = await createNodeRecursive(existingNode.uid, desiredChild, i);
+      used.add(newUid);
+    }
+  }
+
+  for (const child of existingChildren) {
+    if (used.has(child.uid)) continue;
+    const key = managedRootKey(child.text, dayISO);
+    if (deleteUnmatchedChildren || key) {
+      await deleteBlockByUid(child.uid);
+    }
+  }
+}
+
+function findMatchingChild(desiredNode, existingChildren, used, dayISO) {
+  const desiredKey = managedRootKey(desiredNode.text, dayISO) || stableLineKey(desiredNode.text);
+  return existingChildren.find((child) => {
+    if (used.has(child.uid)) return false;
+    const childKey = managedRootKey(child.text, dayISO) || stableLineKey(child.text);
+    return desiredKey && childKey === desiredKey;
+  }) || null;
+}
+
+function stableLineKey(text) {
+  const cleaned = stripDotClassTags(text);
+  if (cleaned.includes("::")) return cleaned.split("::")[0].trim();
+  if (cleaned.includes(":")) return cleaned.split(":")[0].trim();
+  if (cleaned.startsWith("[[")) return cleaned;
+  return cleaned;
+}
+
+function hasDotClassTag(text, tag) {
+  return new RegExp(`(?:^|\\s)#\\.${tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`).test(String(text));
+}
+
+async function createNodeRecursive(parentUid, node, order = "last") {
+  const uid = window.roamAlphaAPI.util.generateUID();
+  const block = { string: node.text, uid };
+  const open = defaultOpenStateForNewNode(node);
+  if (typeof open === "boolean") block.open = open;
+  await mutateRoam(() => window.roamAlphaAPI.data.block.create({
+    location: { "parent-uid": parentUid, order },
+    block,
+  }));
+  for (let i = 0; i < node.children.length; i += 1) {
+    await createNodeRecursive(uid, node.children[i], i);
+  }
+  return uid;
+}
+
+function defaultOpenStateForNewNode(node) {
+  if (!node.children?.length) return undefined;
+  const key = managedRootKey(node.text, null) || stableLineKey(node.text);
+  return DETAIL_SECTIONS_COLLAPSED_ON_CREATE.has(key) ? false : undefined;
+}
+
+async function updateBlockString(uid, string) {
+  await mutateRoam(() => window.roamAlphaAPI.data.block.update({ block: { uid, string } }));
+}
+
+async function updateBlockOpenState(uid, open) {
+  try {
+    await mutateRoam(() => window.roamAlphaAPI.data.block.update({ block: { uid, open } }));
+  } catch (e) {
+    warn("could not update block open state", uid, e);
+  }
+}
+
+async function collapseManagedDetailSections(dayRootUid, dayISO) {
+  const children = getBasicTreeByParentUid(dayRootUid);
+  for (const child of children) {
+    const key = managedRootKey(child.text, dayISO) || stableLineKey(child.text);
+    if (key === "Daily summary") {
+      await updateBlockOpenState(child.uid, true);
+      await openSummaryVisualAnchors(child.uid);
+      continue;
+    }
+    if (DETAIL_SECTIONS_COLLAPSED_ON_CREATE.has(key)) {
+      await updateBlockOpenState(child.uid, false);
+      if (key === "Views") await collapseTableSurfaceChildren(child.uid);
+    }
+  }
+}
+
+async function collapseTableSurfaceChildren(parentUid) {
+  const children = getBasicTreeByParentUid(parentUid);
+  for (const child of children) {
+    const key = stableLineKey(child.text);
+    if (key === "Daily metrics" || key === "Weekly metrics") {
+      await updateBlockOpenState(child.uid, false);
+    }
+    if (child.children?.length) await collapseTableSurfaceChildren(child.uid);
+  }
+}
+
+async function openSummaryVisualAnchors(summaryUid) {
+  const children = getBasicTreeByParentUid(summaryUid);
+  for (const child of children) {
+    if (hasDotClassTag(child.text, "oura-viz-compact")) {
+      await updateBlockOpenState(child.uid, true);
+    }
+  }
+}
+
+async function deleteBlockByUid(uid) {
+  await mutateRoam(() => window.roamAlphaAPI.data.block.delete({ block: { uid } }));
+}
+
+async function moveBlock(uid, parentUid, order) {
+  if (!window.roamAlphaAPI.data?.block?.move) return;
+  await mutateRoam(() => window.roamAlphaAPI.data.block.move({
+    location: { "parent-uid": parentUid, order },
+    block: { uid },
+  }));
+}
+
+function blockRefsOnPage(pageUid, targetUid) {
+  return q(`
+    [:find ?uid ?string
+     :in $ ?pageUid ?target
+     :where
+       [?p :block/uid ?pageUid]
+       [?b :block/page ?p]
+       [?b :block/refs ?t]
+       [?t :block/uid ?target]
+       [?b :block/uid ?uid]
+       [?b :block/string ?string]]
+  `, pageUid, targetUid) || [];
+}
+
+function embedString(uid) {
+  return `{{[[embed]]: ((${uid}))}}`;
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isEmbedForUid(text, uid) {
+  return new RegExp(`\\{\\{\\s*\\[\\[embed\\]\\]\\s*:\\s*\\(\\(${escapeRegExp(uid)}\\)\\)\\s*\\}\\}`, "i")
+    .test(String(text || ""));
+}
+
+async function ensureEmbedOnDNP(dayISO, target, settings) {
+  if (!settings.embedOnDaily) return;
+  const embedTargetUid = typeof target === "string" ? target : target?.summaryUid;
+  const legacyRootUid = typeof target === "string" ? null : target?.dayRootUid;
+  if (!embedTargetUid) return;
+  const dateToPageTitle = window.roamAlphaAPI?.util?.dateToPageTitle;
+  const dnpTitle = roamPageTitleFromISO(dayISO, dateToPageTitle);
+  const pageUid = getPageUidByTitle(dnpTitle);
+  if (!pageUid) {
+    if (settings.debugLogs) log("DNP does not exist; skipped embed", dayISO, dnpTitle);
+    return;
+  }
+  const existingRef = blockRefsOnPage(pageUid, embedTargetUid)[0];
+  if (existingRef) return;
+
+  if (legacyRootUid && legacyRootUid !== embedTargetUid) {
+    let migrated = false;
+    for (const [uid, string] of blockRefsOnPage(pageUid, legacyRootUid)) {
+      if (!isEmbedForUid(string, legacyRootUid)) continue;
+      await updateBlockString(uid, embedString(embedTargetUid));
+      migrated = true;
+    }
+    if (migrated) return;
+  }
+
+  const newUid = window.roamAlphaAPI.util.generateUID();
+  await mutateRoam(() => window.roamAlphaAPI.data.block.create({
+    location: { "parent-uid": pageUid, order: embedOrder(settings.embedPosition) },
+    block: { string: embedString(embedTargetUid), uid: newUid },
+  }));
+}
+
+function embedOrder(position) {
+  if (position === "top") return 0;
+  return "last";
+}
+
+function findSummaryUidForDayISO(dayISO, settings = readSettings(runtime.extensionAPI)) {
+  if (!dayISO) return null;
+  const ouraPageUid = getPageUidByTitle(settings.pageTitle);
+  if (!ouraPageUid) return null;
+  const roots = findDayBlocksOnOuraPage(ouraPageUid, dayISO);
+  const root = roots[roots.length - 1];
+  if (!root) return null;
+  return findManagedChildUid(root.uid, "Daily summary", dayISO) || null;
+}
+
+function todayISO() {
+  return formatLocalISODate(new Date());
+}
+
+function sleepSummarySlashText(extensionAPI) {
+  const settings = readSettings(extensionAPI);
+  const dayISO = todayISO();
+  const summaryUid = findSummaryUidForDayISO(dayISO, settings);
+  if (summaryUid) return embedString(summaryUid);
+  void syncOura(extensionAPI, { silent: false, reason: "slash-sleep" });
+  return "[[Oura Ring]] syncing sleep summary...";
+}
+
+async function syncOura(extensionAPI, options = {}) {
+  if (runtime.syncInProgress) {
+    showStatusMessage("Oura sync is already in progress.", "warning");
+    return null;
+  }
+  const settings = readSettings(extensionAPI);
+  if (!settings.token) {
+    if (options.silent) return null;
+    showStatusMessage("Set your Oura personal access token in extension settings first.", "warning");
+    return null;
+  }
+  if (isBrowserOffline()) {
+    if (!options.silent) showStatusMessage("Oura sync skipped because Roam is offline.", "warning");
+    return null;
+  }
+
+  const storedLastSync = Date.parse(extensionAPI.settings.get("lastSync") || "");
+  const daysForSync = clamp(
+    options.daysOverride != null
+      ? asNumber(options.daysOverride, settings.backfillDays)
+      : (Number.isFinite(storedLastSync) ? settings.daysToSync : Math.max(settings.daysToSync, settings.backfillDays)),
+    1,
+    MAX_BACKFILL_DAYS,
+  );
+  const today = new Date();
+  const end = formatLocalISODate(today);
+  const startDate = new Date(today);
+  startDate.setDate(today.getDate() - daysForSync + 1);
+  const start = formatLocalISODate(startDate);
+
+  runtime.syncInProgress = true;
+  resetMutationPacing();
+  await extensionAPI.settings.set("isSyncing", true);
+  await extensionAPI.settings.set("syncHeartbeat", new Date().toISOString());
+  if (!options.silent) showStatusMessage(`Syncing Oura data (${daysForSync} day${daysForSync === 1 ? "" : "s"})...`, "info");
+
+  try {
+    const byDay = await fetchOuraWindowChunked(settings.token, start, end, settings);
+    const baselinesByDay = computeBaselinesForWindow(byDay, { window: 7 });
+    const rangesByDay = computeRangesForWindow(byDay, { window: 90 });
+    const ouraPageUid = await ensureOuraPage(settings.pageTitle);
+    const dayIndex = indexDayBlocksOnOuraPage(ouraPageUid);
+    const dates = Object.keys(byDay).sort();
+    let written = 0;
+    let failed = 0;
+    for (const dayISO of dates) {
+      try {
+        const md = buildDayMarkdown(dayISO, byDay[dayISO], {
+          dateToPageTitle: window.roamAlphaAPI?.util?.dateToPageTitle,
+          baselines: baselinesByDay[dayISO] || null,
+          ranges: rangesByDay[dayISO] || null,
+        });
+        if (!md) continue;
+        const dayBlockUid = await writeDayBlock(ouraPageUid, dayISO, md, dayIndex);
+        if (!dayBlockUid) continue;
+        await ensureDayViews(dayBlockUid, dayISO);
+        const summaryUid = findManagedChildUid(dayBlockUid, "Daily summary", dayISO) || dayBlockUid;
+        await ensureEmbedOnDNP(dayISO, { summaryUid, dayRootUid: dayBlockUid }, settings);
+        await cleanupLegacyDnpAffordances(dayISO);
+        written += 1;
+      } catch (e) {
+        failed += 1;
+        err("day write failed", dayISO, e);
+      }
+    }
+    try {
+      await ensureWeeklySurface(ouraPageUid, byDay, baselinesByDay);
+    } catch (e) {
+      warn("weekly surface write failed", e);
+    }
+    const now = new Date();
+    runtime.lastSyncAt = now;
+    await extensionAPI.settings.set("lastSync", now.toISOString());
+    await extensionAPI.settings.set("lastSyncDaysWritten", written);
+    await extensionAPI.settings.set("lastSyncDaysRequested", daysForSync);
+    if (daysForSync > settings.daysToSync) {
+      await extensionAPI.settings.set("lastBackfill", now.toISOString());
+    }
+    if (!options.silent) {
+      const suffix = failed ? ` (${failed} failed; see console)` : "";
+      showStatusMessage(`Oura sync complete for ${written} day(s)${suffix}. See [[${settings.pageTitle}]].`, failed ? "warning" : "success");
+    }
+    return { written, dates };
+  } catch (e) {
+    err("sync failed:", e);
+    if (!options.silent) showStatusMessage(`Oura sync failed: ${e.message}`, "error");
+    return null;
+  } finally {
+    runtime.syncInProgress = false;
+    await extensionAPI.settings.set("isSyncing", false);
+  }
+}
+
+async function cleanupDuplicateDayRoots(extensionAPI) {
+  const settings = readSettings(extensionAPI);
+  const ouraPageUid = getPageUidByTitle(settings.pageTitle);
+  if (!ouraPageUid) {
+    showStatusMessage(`No [[${settings.pageTitle}]] page found.`, "warning");
+    return { deleted: 0, days: [] };
+  }
+  const dayIndex = indexDayBlocksOnOuraPage(ouraPageUid);
+  const toDelete = [];
+  for (const [dayISO, roots] of dayIndex.entries()) {
+    if (roots.length <= 1) continue;
+    for (const root of roots.slice(0, -1)) toDelete.push({ dayISO, uid: root.uid });
+  }
+  if (toDelete.length === 0) {
+    showStatusMessage("No duplicate Oura day roots found.", "success");
+    return { deleted: 0, days: [] };
+  }
+  for (const item of toDelete) {
+    await deleteBlockByUid(item.uid);
+  }
+  const days = [...new Set(toDelete.map((item) => item.dayISO))];
+  showStatusMessage(`Deleted ${toDelete.length} older duplicate Oura day root block(s).`, "success");
+  return { deleted: toDelete.length, days };
+}
+
+async function intervalCheck() {
+  const extensionAPI = runtime.extensionAPI;
+  if (!extensionAPI) return;
+  const settings = readSettings(extensionAPI);
+  const intervalMs = SYNC_INTERVAL_MS[settings.syncInterval] ?? 0;
+  if (isBrowserOffline()) return;
+  if (!settings.token || intervalMs <= 0) return;
+
+  const lastSync = Date.parse(extensionAPI.settings.get("lastSync") || "");
+  const heartbeat = Date.parse(extensionAPI.settings.get("syncHeartbeat") || "");
+  const isSyncingSetting = asBool(extensionAPI.settings.get("isSyncing"), false);
+  const heartbeatStale = isSyncingSetting && Number.isFinite(heartbeat) && Date.now() - heartbeat > HEARTBEAT_STALE_MS;
+  const due = !Number.isFinite(lastSync) || Date.now() - lastSync >= intervalMs;
+  if ((due || heartbeatStale) && !runtime.syncInProgress) {
+    await syncOura(extensionAPI, { silent: false, reason: "interval" });
+  }
+}
+
+function startDnpObserver(extensionAPI) {
+  const observer = new MutationObserver(() => {
+    if (runtime.dnpObserverTimer) window.clearTimeout(runtime.dnpObserverTimer);
+    runtime.dnpObserverTimer = window.setTimeout(() => maybeSyncOnTodayDnp(extensionAPI), 250);
+  });
+  observer.observe(document.querySelector("#app") || document.body, { childList: true, subtree: true });
+  runtime.observer = observer;
+}
+
+function startVisualizationObserver() {
+  renderOuraVisualizations();
+  const observer = new MutationObserver(() => {
+    if (runtime.visualTimer) window.clearTimeout(runtime.visualTimer);
+    runtime.visualTimer = window.setTimeout(renderOuraVisualizations, 200);
+  });
+  observer.observe(document.querySelector("#app") || document.body, { childList: true, subtree: true });
+  runtime.visualObserver = observer;
+}
+
+function cleanupVisualizations() {
+  if (runtime.visualTimer) window.clearTimeout(runtime.visualTimer);
+  runtime.visualTimer = null;
+  runtime.visualObserver?.disconnect();
+  runtime.visualObserver = null;
+  document.querySelectorAll(".oura-component").forEach((el) => el.remove());
+}
+
+function renderOuraVisualizations() {
+  renderSummaryVisualizations();
+  renderSectionSummaryVisualizations();
+  renderSleepStageVisualizations();
+  renderTrendVisualizations();
+  renderHeartRateVisualizations();
+  renderActivityLoadVisualizations();
+  renderContributorVisualizations();
+  renderStressVisualizations();
+  renderTemperatureVisualizations();
+  renderOxygenVisualizations();
+  renderMyHealthVisualizations();
+  renderWeeklySurfaceVisualizations();
+}
+
+const WEEKLY_VIZ_METRICS = [
+  ["Sleep", "sleep_score", "#3a8f7a", "score"],
+  ["Readiness", "readiness_score", "#27789d", "score"],
+  ["Activity", "activity_score", "#c87a3d", "score"],
+  ["HRV", "hrv", "#7e67c5", "ms"],
+  ["RHR", "rhr", "#d46f2c", "bpm"],
+  ["Steps", "steps", "#6aa695", "steps"],
+];
+
+const SUMMARY_NAV_TARGETS = {
+  Sleep: "Sleep",
+  Readiness: "Readiness",
+  Activity: "Activity",
+  Vitals: "Vitals",
+  "My Health": "My Health",
+  HRV: "Sleep",
+  RHR: "Sleep",
+  Steps: "Activity",
+};
+const SUMMARY_NAV_EVENT_CAPTURE = true;
+
+const SUMMARY_DESCENDANT_VIZ_MARKERS = new Set(["oura-viz-sleep-stages", "oura-viz-trends", "oura-viz-contributors"]);
+
+function isInsideSummaryVisualization(container) {
+  const parentSummary = container.parentElement?.closest?.(".roam-block-container");
+  let node = container.parentElement;
+  while (node) {
+    if (node !== container && node.classList?.contains("roam-block-container") && hasOuraMarker(node, "oura-viz-summary")) {
+      return true;
+    }
+    node = node.parentElement;
+  }
+  return Boolean(parentSummary && parentSummary !== container && hasOuraMarker(parentSummary, "oura-viz-summary"));
+}
+
+function shouldSkipNestedSummaryViz(container, marker) {
+  return SUMMARY_DESCENDANT_VIZ_MARKERS.has(marker) && isInsideSummaryVisualization(container);
+}
+
+function renderWeeklySurfaceVisualizations() {
+  selectOuraBlocks("oura-week-summary").forEach((container) => {
+    const text = blockText(container);
+    const sections = [
+      weeklySleepTimingHtml(text),
+      weeklyRecoveryHtml(text),
+      weeklyDriverContextHtml(text),
+    ].filter(Boolean);
+    if (sections.length === 0) return;
+    const html = `<div class="oura-week-report">${sections.join("")}</div>`;
+    const signature = JSON.stringify(sections);
+    mountVisualization(container, "week-summary", signature, html);
+  });
+}
+
+function weeklySleepTimingHtml(text) {
+  const windows = parseWeeklySleepWindows(text);
+  const minutes = parseWeeklySleepMinutes(text);
+  if (windows.length === 0 && minutes.asleep.length === 0) return "";
+  const dayLabels = parseWeeklyDays(text).map(shortDateLabel);
+  const rows = windows.length > 0 ? windows.map((window, idx) => {
+    const label = dayLabels[idx] || `Day ${idx + 1}`;
+    if (!window) return `<div class="oura-week-sleep-row"><span>${escapeHtml(label)}</span><div class="oura-week-sleep-track"></div><em>—</em></div>`;
+    const asleep = Number.isFinite(minutes.asleep[idx]) ? `${minutes.asleep[idx]}m asleep` : "";
+    const range = `${window.startLabel}-${window.endLabel}`;
+    return `<div class="oura-week-sleep-row"><span>${escapeHtml(label)}</span><div class="oura-week-sleep-track"><i style="left:${window.left.toFixed(1)}%;width:${window.width.toFixed(1)}%"></i></div><em>${escapeHtml(range)}${asleep ? ` · ${escapeHtml(asleep)}` : ""}</em></div>`;
+  }).join("") : "";
+  const sleepScore = weeklyMetricRow(text, "Sleep", "sleep_score", "#3f6f8f", "score");
+  return `<section class="oura-week-section"><div class="oura-week-title">Sleep timing</div>${rows}${sleepScore}</section>`;
+}
+
+function weeklyRecoveryHtml(text) {
+  const rows = [
+    weeklyMetricRow(text, "Readiness", "readiness_score", "#27789d", "score"),
+    weeklyMetricRow(text, "HRV", "hrv", "#7e67c5", "ms"),
+    weeklyMetricRow(text, "RHR", "rhr", "#d46f2c", "bpm"),
+  ].filter(Boolean).join("");
+  return rows ? `<section class="oura-week-section"><div class="oura-week-title">Recovery trend</div>${rows}</section>` : "";
+}
+
+function weeklyDriverContextHtml(text) {
+  const drivers = parseWeeklyDriverCounts(text).slice(0, 5);
+  const events = parseWeeklyContextEvents(text).slice(0, 5);
+  if (drivers.length === 0 && events.length === 0) return "";
+  const driverHtml = drivers.length
+    ? `<div class="oura-week-chip-row">${drivers.map(([label, count]) => `<span>${escapeHtml(label)} <strong>${count}</strong></span>`).join("")}</div>`
+    : "";
+  const eventHtml = events.length
+    ? `<div class="oura-week-events">${events.map(([day, labels]) => `<span><em>${escapeHtml(shortDateLabel(day))}</em>${labels.map(escapeHtml).join(" / ")}</span>`).join("")}</div>`
+    : "";
+  return `<section class="oura-week-section"><div class="oura-week-title">Drivers and context</div>${driverHtml}${eventHtml}</section>`;
+}
+
+function weeklyMetricRow(text, label, key, color, unit) {
+  const line = text.match(new RegExp(`${key}-trend::?\\s*([^\\n]+)`, "i"));
+  if (!line) return "";
+  const values = line[1]
+    .replace(/\s+#\.[A-Za-z][-\w]*.*$/, "")
+    .split(",")
+    .map((s) => s.trim())
+    .map((s) => (s === "" ? null : Number(s)));
+  const present = values.filter((n) => Number.isFinite(n));
+  if (present.length < 2) return "";
+  const min = Math.min(...present);
+  const max = Math.max(...present);
+  const svg = chartWithValueLabels(
+    buildSparklineSvg(present, { width: 360, height: 34, stroke: color, fill: `${color}1a` }),
+    [
+      `start ${formatChartValue(present[0], unit)}`,
+      `range ${formatChartValue(min, unit)}-${formatChartValue(max, unit)}`,
+      `now ${formatChartValue(present[present.length - 1], unit)}`,
+    ],
+  );
+  const latest = present[present.length - 1];
+  const first = present[0];
+  const diff = latest - first;
+  const arrow = diff > 0 ? "↑" : diff < 0 ? "↓" : "→";
+  return `<div class="oura-week-metric"><span>${escapeHtml(label)}</span><div>${svg}</div><strong>${escapeHtml(formatChartValue(latest, unit))}</strong><em>${arrow} ${escapeHtml(formatChartValue(Math.abs(diff), unit))} over ${present.length}d</em></div>`;
+}
+
+function parseWeeklyDays(text) {
+  const line = text.match(/days::?\s*([0-9,\-\s]+)/i)?.[1] || "";
+  return line.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+function parseWeeklySleepWindows(text) {
+  const raw = text.match(/sleep-window-trend::?\s*([^\n]+)/i)?.[1]?.replace(/\s+#\.[A-Za-z][-\w]*.*$/, "") || "";
+  if (!raw) return [];
+  return raw.split(",").map((token) => {
+    const m = token.trim().match(/^(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$/);
+    if (!m) return null;
+    return sleepWindowLayout(m[1], m[2]);
+  });
+}
+
+function sleepWindowLayout(startLabel, endLabel) {
+  const chartStart = 20 * 60;
+  const chartEnd = 34 * 60;
+  let start = clockMinutes(startLabel);
+  let end = clockMinutes(endLabel);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  if (start < chartStart) start += 24 * 60;
+  if (end <= start) end += 24 * 60;
+  const left = clamp(((start - chartStart) / (chartEnd - chartStart)) * 100, 0, 100);
+  const right = clamp(((end - chartStart) / (chartEnd - chartStart)) * 100, 0, 100);
+  return { startLabel, endLabel, left, width: Math.max(2, right - left) };
+}
+
+function clockMinutes(label) {
+  const m = String(label).match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function parseWeeklySleepMinutes(text) {
+  const raw = text.match(/sleep-minutes-trend::?\s*([^\n]+)/i)?.[1]?.replace(/\s+#\.[A-Za-z][-\w]*.*$/, "") || "";
+  const parseList = (name) => {
+    const m = raw.match(new RegExp(`${name}=([0-9,]*)`, "i"));
+    return (m?.[1] || "").split(",").map((s) => {
+      const n = Number(s.trim());
+      return Number.isFinite(n) ? n : null;
+    });
+  };
+  return { asleep: parseList("asleep"), inBed: parseList("in_bed") };
+}
+
+function parseWeeklyDriverCounts(text) {
+  const raw = text.match(/driver-counts::?\s*([^\n]+)/i)?.[1]?.replace(/\s+#\.[A-Za-z][-\w]*.*$/, "") || "";
+  return raw.split(",").map((token) => {
+    const [label, count] = token.split("=");
+    const n = Number(count);
+    return [label?.trim(), n];
+  }).filter(([label, count]) => label && Number.isFinite(count));
+}
+
+function parseWeeklyContextEvents(text) {
+  const raw = text.match(/context-events::?\s*([^\n]+)/i)?.[1]?.replace(/\s+#\.[A-Za-z][-\w]*.*$/, "") || "";
+  return raw.split(",").map((token) => {
+    const [day, labels] = token.split(":");
+    return [day?.trim(), labels ? labels.split("|").map((s) => s.trim()).filter(Boolean) : []];
+  }).filter(([day, labels]) => day && labels.length > 0);
+}
+
+function shortDateLabel(dayISO) {
+  const d = dateFromISODate(dayISO);
+  if (!d) return dayISO;
+  return d.toLocaleDateString(undefined, { weekday: "short" });
+}
+
+
+function renderSummaryVisualizations() {
+  selectOuraBlocks("oura-viz-summary").forEach((container) => {
+    const text = blockText(container);
+    const showPending = isOnTodayDnp();
+    const model = buildDailyReportModel(text, showPending);
+    if (!model.hasData) return;
+    const pending = model.pendingLabels;
+    const lastSyncDisplay = showPending && runtime.lastSyncAt ? formatSyncedAt(runtime.lastSyncAt) : null;
+    const footerParts = [
+      lastSyncDisplay ? `Synced ${lastSyncDisplay}` : null,
+      pending.length > 0 ? `${pending.length} pending: ${pending.join(", ")}` : null,
+    ].filter(Boolean);
+    const signature = JSON.stringify({ layout: SUMMARY_LAYOUT_VERSION, model, footerParts });
+    mountVisualization(container, "summary", signature, buildDailyReportHtml(model, footerParts));
+  });
+}
+
+function buildDailyReportModel(text, showPending) {
+  const baselines = parseSummaryBaselines(text);
+  const contribs = parseHiddenContributors(text);
+  const scores = parseSummaryScores(text, baselines, contribs);
+  const stats = parseSummaryStats(text, baselines);
+  const scoreByLabel = Object.fromEntries(scores.map((s) => [s.label, s]));
+  const statByLabel = Object.fromEntries(stats.map((s) => [s.label, s]));
+  const sleepWindow = parseSleepWindow(text);
+  const phase = parseSummaryPhase(text);
+  const ranges = parseSummaryRanges(text);
+  const drivers = parseDailyDrivers(text);
+  const activity = parseActivityProgress(text);
+  const visibleScores = scores.filter((s) => s.present || showPending);
+  const visibleStats = stats.filter((s) => s.present || showPending);
+  const hasData = visibleScores.length > 0 || visibleStats.length > 0 || Boolean(phase || sleepWindow || drivers.length || activity);
+  return {
+    hasData,
+    showPending,
+    readiness: scoreByLabel.Readiness,
+    sleepScore: scoreByLabel.Sleep,
+    activityScore: scoreByLabel.Activity,
+    hrv: statByLabel.HRV,
+    rhr: statByLabel.RHR,
+    steps: statByLabel.Steps,
+    sleepWindow,
+    phase,
+    readinessRange: ranges.Readiness || null,
+    drivers,
+    activity,
+    pendingLabels: [...visibleScores, ...visibleStats].filter((c) => !c.present).map((c) => c.label),
+  };
+}
+
+function buildDailyReportHtml(model, footerParts) {
+  return `<div class="oura-daily-report">${[
+    buildScoreStripHtml(model, footerParts),
+    buildSleepModuleHtml(model),
+    buildRecoveryActivityBandHtml(model),
+  ].filter(Boolean).join("")}</div>`;
+}
+
+function buildReadinessHeaderHtml(model) {
+  const r = model.readiness;
+  if (!r?.present && !model.showPending) return "";
+  if (!r?.present) {
+    return `<div class="oura-readiness-header oura-readiness-pending"><div><span class="oura-kicker">Readiness</span><strong>Pending</strong></div><span class="oura-readiness-context">Waiting for Oura</span></div>`;
+  }
+  const tier = r.tier || scoreTier(r.value);
+  const label = tierLabel(tier);
+  const delta = r.delta ? `vs 7d avg ${formatPlainDelta(r.delta)}` : "";
+  const rangeHtml = buildScoreRangeHtml(r.value, model.readinessRange);
+  const context = model.readinessRange
+    ? `${rangeKindLabel(model.readinessRange)} ${model.readinessRange.low}-${model.readinessRange.high}`
+    : delta;
+  return `<div class="oura-readiness-header"><div><span class="oura-kicker">Readiness</span><strong>${r.value}</strong><span class="oura-status-label">${escapeHtml(label)}</span></div>${context ? `<span class="oura-readiness-context">${escapeHtml(context)}</span>` : ""}${rangeHtml}</div>`;
+}
+
+function buildScoreRangeHtml(value, range) {
+  if (!range || !Number.isFinite(value)) return "";
+  const low = clamp(range.low, 0, 100);
+  const high = clamp(range.high, 0, 100);
+  const marker = clamp(value, 0, 100);
+  const fillLeft = Math.min(low, high);
+  const fillWidth = Math.max(2, Math.abs(high - low));
+  return `<div class="oura-score-range-wrap"><div class="oura-score-range" aria-label="${escapeHtml(rangeKindLabel(range))} ${range.low} to ${range.high}; current ${value}"><span class="oura-score-range-band" style="left:${fillLeft}%;width:${fillWidth}%"></span><span class="oura-score-range-median" style="left:${clamp(range.median ?? value, 0, 100)}%"></span><span class="oura-score-range-marker" style="left:${marker}%"></span></div><div class="oura-score-range-labels"><span>${escapeHtml(String(range.low))}</span><span>${escapeHtml(String(range.high))}</span></div></div>`;
+}
+
+function buildScoreStripHtml(model, statusParts = []) {
+  const items = [
+    summaryScoreItem("Sleep", model.sleepScore, model.showPending),
+    summaryScoreItem("Readiness", model.readiness, model.showPending),
+    summaryScoreItem("Activity", model.activityScore, model.showPending),
+  ].filter(Boolean);
+  if (items.length === 0) return "";
+  const rangeHtml = model.readiness?.present ? buildScoreRangeHtml(model.readiness.value, model.readinessRange) : "";
+  const statusHtml = statusParts.length > 0 ? `<div class="oura-score-strip-status">${escapeHtml(statusParts.join(" · "))}</div>` : "";
+  return `<section class="oura-score-strip">${items.join("")}${rangeHtml ? `<div class="oura-score-strip-range">${rangeHtml}</div>` : ""}${statusHtml}</section>`;
+}
+
+function summaryScoreItem(label, score, showPending) {
+  const target = summaryTargetAttr(label);
+  if (!score?.present) {
+    return showPending ? `<button type="button" class="oura-score-strip-item oura-score-strip-pending oura-summary-nav" ${target}><em>${escapeHtml(label)}</em><strong>--</strong><small>Pending</small></button>` : "";
+  }
+  const tier = score.tier || scoreTier(score.value);
+  return `<button type="button" class="oura-score-strip-item oura-score-strip-${tier} oura-summary-nav" ${target}><em>${escapeHtml(label)}</em><strong>${score.value}</strong><small>${escapeHtml(tierLabel(tier))}</small></button>`;
+}
+
+function summaryTargetAttr(target) {
+  return `data-oura-summary-target="${escapeHtml(target)}" title="Open ${escapeHtml(target)} section"`;
+}
+
+function buildSleepModuleHtml(model) {
+  const phase = model.phase;
+  const sleepWindow = model.sleepWindow || {};
+  const phaseAsleep = phase ? asleepDurationFromPhase(phase) : null;
+  const duration = sleepWindow.asleep || phaseAsleep || null;
+  const headline = duration || (model.sleepScore?.present ? `Score ${model.sleepScore.value}` : null);
+  const inBed = sleepWindow.in_bed || null;
+  const timeWindow = sleepWindow.start && sleepWindow.end ? `${sleepWindow.start} -> ${sleepWindow.end}` : "";
+  if (!headline && !phase && !model.showPending) return "";
+  const sleepTimeline = phase
+    ? buildSleepTimelineHtml(phase, sleepWindow.start, sleepWindow.end, { className: "oura-sleep-chart", width: 640, height: 32, includeTotals: true })
+    : "";
+  const inBedHtml = inBed ? `<span>${escapeHtml(inBed)} in bed</span>` : "";
+  const timeHtml = timeWindow ? `<span>${escapeHtml(timeWindow)}</span>` : "";
+  const suffix = duration ? " asleep" : "";
+  return `<section class="oura-sleep-module oura-summary-nav-surface" ${summaryTargetAttr("Sleep")} role="button" tabindex="0"><div class="oura-module-header"><div><span class="oura-kicker">Sleep</span><strong>${escapeHtml(headline || "Pending")}${suffix}</strong></div><div class="oura-sleep-meta">${inBedHtml}${timeHtml}</div></div>${sleepTimeline || `<div class="oura-empty-chart">${model.sleepScore?.present ? "Waiting for sleep stages" : "Waiting for sleep data"}</div>`}</section>`;
+}
+
+function buildTimeAnchorsHtml(start, end) {
+  if (!start || !end) return "";
+  return `<div class="oura-stage-anchors" aria-label="In-bed window ${escapeHtml(start)} to ${escapeHtml(end)}"><span title="In bed">${escapeHtml(start)}</span><span title="Out of bed">${escapeHtml(end)}</span></div>`;
+}
+
+function buildSleepTimelineHtml(phase, start, end, { className, width, height, includeTotals = false } = {}) {
+  if (!phase) return "";
+  const chartClass = className || "oura-sleep-chart";
+  const chart = `<div class="${chartClass}">${buildSleepStageSvg(phase, { width: width || 640, height: height || 32 })}${buildTimeAnchorsHtml(start, end)}</div>`;
+  return includeTotals ? `${chart}${buildStageTotalsHtml(phase)}` : chart;
+}
+
+function renderSectionSummaryVisualizations() {
+  renderSleepSectionSummaries();
+  renderReadinessSectionSummaries();
+  renderActivitySectionSummaries();
+  renderVitalsSectionSummaries();
+}
+
+function renderSleepSectionSummaries() {
+  selectOuraBlocks("oura-viz-sleep-section").forEach((container) => {
+    const text = blockText(container);
+    const phase = text.match(/sleep-phase-5-min::?\s*([1-4]+)/)?.[1] || "";
+    const bedtime = parseTextValue(text, "Bedtime");
+    const [start, end] = splitTimeRange(bedtime);
+    const stats = [
+      sectionStat("Total", parseTextValue(text, "Total sleep")),
+      sectionStat("In bed", parseTextValue(text, "Time in bed")),
+      sectionStat("HRV", addUnitIfNumeric(parseTextValue(text, "HRV"), "ms")),
+      sectionStat("RHR", addUnitIfNumeric(parseTextValue(text, "Resting HR"), "bpm")),
+    ].filter(Boolean);
+    const stageChart = phase
+      ? buildSleepTimelineHtml(phase, start, end, { className: "oura-sleep-chart oura-sleep-chart-section", width: 640, height: 32, includeTotals: true })
+      : "";
+    const score = parseTextValue(text, "Sleep Score");
+    const quality = [
+      sectionStat("Efficiency", parseTextValue(text, "Efficiency")),
+      sectionStat("Latency", parseTextValue(text, "Latency")),
+      sectionStat("Restless", parseTextValue(text, "Restless periods")),
+    ].filter(Boolean);
+    if (!score && stats.length === 0 && !stageChart) return;
+    const html = `<section class="oura-section-card oura-section-card-sleep">${sectionHeaderHtml("Sleep", score)}${stageChart}${sectionStatsHtml(stats)}${sectionStatsHtml(quality, "oura-section-stats-secondary")}</section>`;
+    mountVisualization(container, "sleep-section", `${score}|${bedtime}|${stats.map((s) => s.value).join("|")}|${phase}`, html);
+  });
+}
+
+function renderReadinessSectionSummaries() {
+  selectOuraBlocks("oura-viz-readiness-section").forEach((container) => {
+    const text = blockText(container);
+    const score = parseTextValue(text, "Readiness Score");
+    const stats = [
+      sectionStat("Temp", parseTextValue(text, "Temperature deviation")),
+      sectionStat("Trend", parseTextValue(text, "Temperature trend")),
+    ].filter(Boolean);
+    const drivers = parseContributorScores(text)
+      .filter(([label]) => !/score$/i.test(label))
+      .sort((a, b) => a[1] - b[1])
+      .slice(0, 3);
+    if (!score && stats.length === 0 && drivers.length === 0) return;
+    const html = `<section class="oura-section-card oura-section-card-readiness">${sectionHeaderHtml("Readiness", score)}${sectionStatsHtml(stats)}${sectionDriverRowsHtml(drivers)}</section>`;
+    mountVisualization(container, "readiness-section", `${score}|${stats.map((s) => s.value).join("|")}|${JSON.stringify(drivers)}`, html);
+  });
+}
+
+function renderActivitySectionSummaries() {
+  selectOuraBlocks("oura-viz-activity-section").forEach((container) => {
+    const text = blockText(container);
+    const score = parseTextValue(text, "Activity Score");
+    const steps = parseTextValue(text, "Steps");
+    const active = firstNumber(parseTextValue(text, "Active calories"));
+    const target = firstNumber(parseTextValue(text, "Target calories"));
+    const distance = parseTextValue(text, "Distance");
+    const stats = [
+      sectionStat("Steps", formatIntegerValue(steps)),
+      sectionStat("Distance", distance),
+      sectionStat("Active", Number.isFinite(active) ? `${active} kcal` : null),
+    ].filter(Boolean);
+    const progress = Number.isFinite(active) && Number.isFinite(target) && target > 0
+      ? `<div class="oura-section-progress"><span style="width:${clamp((active / target) * 100, 0, 100).toFixed(1)}%"></span></div><div class="oura-section-progress-label">${active}/${target} kcal target</div>`
+      : "";
+    const loadHtml = activityStackHtml(text);
+    if (!score && stats.length === 0 && !progress && !loadHtml) return;
+    const html = `<section class="oura-section-card oura-section-card-activity">${sectionHeaderHtml("Activity", score)}${sectionStatsHtml(stats)}${progress}${loadHtml}</section>`;
+    mountVisualization(container, "activity-section", `${score}|${stats.map((s) => s.value).join("|")}|${active}|${target}|${loadHtml}`, html);
+  });
+}
+
+function renderVitalsSectionSummaries() {
+  selectOuraBlocks("oura-viz-vitals-section").forEach((container) => {
+    const text = blockText(container);
+    const hr = parseMetricSummary(text, "Heart rate");
+    const spo2 = parseTextValue(text, "SpO2 average");
+    const stress = parseTextValue(text, "Day stress");
+    const stats = [
+      sectionStat("Day HR", hr ? `${Math.round(hr.avg)} bpm avg` : null),
+      sectionStat("SpO2", spo2),
+      sectionStat("Stress", stress),
+    ].filter(Boolean);
+    const loadHtml = stressStackHtml(text);
+    if (stats.length === 0 && !loadHtml) return;
+    const html = `<section class="oura-section-card oura-section-card-vitals">${sectionHeaderHtml("Vitals", null)}${sectionStatsHtml(stats)}${loadHtml}</section>`;
+    mountVisualization(container, "vitals-section", `${JSON.stringify(stats)}|${loadHtml}`, html);
+  });
+}
+
+function sectionHeaderHtml(label, scoreValue) {
+  const score = firstNumber(scoreValue);
+  const scoreHtml = Number.isFinite(score)
+    ? `<div class="oura-section-score"><strong>${score}</strong><span>${escapeHtml(tierLabel(scoreTier(score)))}</span></div>`
+    : "";
+  return `<div class="oura-section-card-head"><span class="oura-section-title">${escapeHtml(label)}</span>${scoreHtml}</div>`;
+}
+
+function sectionStat(label, value) {
+  if (value == null || value === "") return null;
+  return { label, value: String(value) };
+}
+
+function sectionStatsHtml(stats, className = "") {
+  if (!stats?.length) return "";
+  const cls = className ? ` oura-section-stats ${className}` : " oura-section-stats";
+  return `<div class="${cls.trim()}">${stats.map((stat) => `<span><em>${escapeHtml(stat.label)}</em><strong>${escapeHtml(stat.value)}</strong></span>`).join("")}</div>`;
+}
+
+function sectionDriverRowsHtml(rows) {
+  if (!rows?.length) return "";
+  return `<div class="oura-section-drivers">${rows.map(([label, score]) => {
+    const width = clamp(score, 0, 100);
+    return `<div><span>${escapeHtml(label)}</span><i><b style="width:${width}%"></b></i><em>${score}</em></div>`;
+  }).join("")}</div>`;
+}
+
+function splitTimeRange(value) {
+  const match = String(value || "").match(/(\d{1,2}:\d{2})\s*(?:-|->|to)\s*(\d{1,2}:\d{2})/i);
+  return match ? [match[1], match[2]] : [null, null];
+}
+
+function firstNumber(value) {
+  const match = String(value || "").replace(/,/g, "").match(/-?[0-9]+(?:\.[0-9]+)?/);
+  const n = match ? Number(match[0]) : NaN;
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function addUnitIfNumeric(value, unit) {
+  if (!value) return null;
+  return new RegExp(`\\b${escapeRegExp(unit)}\\b`, "i").test(value) ? value : `${value} ${unit}`;
+}
+
+function formatIntegerValue(value) {
+  const n = firstNumber(value);
+  return Number.isFinite(n) ? Math.round(n).toLocaleString("en-US") : value;
+}
+
+function activityStackHtml(text) {
+  return durationStackHtml([
+    ["High", parseDurationLine(text, "High activity"), "#c65c39"],
+    ["Medium", parseDurationLine(text, "Medium activity"), "#df9a3d"],
+    ["Low", parseDurationLine(text, "Low activity"), "#6cae75"],
+    ["Sedentary", parseDurationLine(text, "Sedentary"), "#9ca3af"],
+    ["Resting", parseDurationLine(text, "Resting"), "#7aa7c7"],
+  ]);
+}
+
+function stressStackHtml(text) {
+  return durationStackHtml([
+    ["High stress", parseDurationLine(text, "High stress"), "#8b7db8"],
+    ["High recovery", parseDurationLine(text, "High recovery"), "#6aa695"],
+  ]);
+}
+
+function durationStackHtml(rows) {
+  const parts = rows.filter(([, seconds]) => seconds > 0);
+  const total = parts.reduce((sum, [, seconds]) => sum + seconds, 0);
+  if (!total) return "";
+  const segments = parts.map(([label, seconds, color]) => {
+    const pct = (seconds / total) * 100;
+    return `<span title="${escapeHtml(label)}" style="width:${pct.toFixed(2)}%;background:${color}"></span>`;
+  }).join("");
+  const legend = parts.map(([label, seconds, color]) => `<em><i style="background:${color}"></i>${escapeHtml(label)} ${formatComponentDuration(seconds)}</em>`).join("");
+  return `<div class="oura-section-stack">${segments}</div><div class="oura-section-stack-legend">${legend}</div>`;
+}
+
+function buildRecoveryActivityBandHtml(model) {
+  const recovery = buildRecoveryHtml(model);
+  const activity = buildActivitySummaryHtml(model);
+  if (!recovery && !activity) return "";
+  return `<section class="oura-context-band">${[recovery, activity].filter(Boolean).join("")}</section>`;
+}
+
+function buildRecoveryHtml(model) {
+  const stats = [model.hrv, model.rhr].filter((s) => s?.present || model.showPending);
+  if (stats.length === 0) return "";
+  return `<div class="oura-recovery-row"><button type="button" class="oura-row-label oura-summary-nav" ${summaryTargetAttr("Readiness")}>Recovery physiology</button>${stats.map((stat) => {
+    if (!stat.present) return `<button type="button" class="oura-recovery-metric oura-metric-pending oura-summary-nav" ${summaryTargetAttr("Sleep")}><em>${escapeHtml(stat.label)}</em><strong>—</strong></button>`;
+    const delta = stat.delta ? `<small>${formatPlainDelta(stat.delta)} vs 7d</small>` : "";
+    return `<button type="button" class="oura-recovery-metric oura-summary-nav" ${summaryTargetAttr("Sleep")}><em>${escapeHtml(stat.label)}</em><strong>${escapeHtml(stat.value)}</strong>${delta}</button>`;
+  }).join("")}</div>`;
+}
+
+function buildActivitySummaryHtml(model) {
+  const activity = model.activity || {};
+  const score = model.activityScore;
+  const stepsRaw = activity.steps ?? model.steps?.raw;
+  const scoreValue = activity.score ?? score?.value;
+  const active = activity.active_kcal;
+  const target = activity.target_kcal;
+  if (![stepsRaw, scoreValue, active, target].some((v) => v != null) && !model.showPending) return "";
+  const steps = Number.isFinite(Number(stepsRaw)) ? `${Math.round(Number(stepsRaw)).toLocaleString("en-US")} steps` : "Steps pending";
+  const progress = Number.isFinite(Number(active)) && Number.isFinite(Number(target)) && Number(target) > 0
+    ? `<div class="oura-activity-progress"><span style="width:${clamp((Number(active) / Number(target)) * 100, 0, 100).toFixed(1)}%"></span></div><small>${Math.round(Number(active))}/${Math.round(Number(target))} kcal</small>`
+    : "";
+  return `<button type="button" class="oura-activity-row oura-summary-nav" ${summaryTargetAttr("Activity")}><span class="oura-row-label">Activity today</span><strong>${escapeHtml(steps)}</strong>${progress}</button>`;
+}
+
+function tierLabel(tier) {
+  const labels = { optimal: "Optimal", good: "Good", fair: "Fair", "pay-attention": "Pay attention" };
+  return labels[tier] || "Recorded";
+}
+
+function rangeKindLabel(range) {
+  return range?.kind === "recent" ? "recent range" : "typical range";
+}
+
+function formatPlainDelta(delta) {
+  if (!delta) return "";
+  return `${delta.arrow}${Math.abs(delta.diff)}`;
+}
+
+function asleepDurationFromPhase(phase) {
+  const { totals } = parseSleepPhaseString(phase);
+  const seconds = (totals.Deep || 0) + (totals.Light || 0) + (totals.REM || 0);
+  return seconds > 0 ? fmtSecondsAsDuration(seconds) : null;
+}
+
+function isOnTodayDnp() {
+  const mainTitle = document.querySelector(".roam-article .rm-title-display")?.textContent?.trim();
+  const fallback = document.querySelector(".rm-title-display")?.textContent?.trim();
+  const title = mainTitle || fallback;
+  if (!title) return false;
+  const todayTitle = window.roamAlphaAPI?.util?.dateToPageTitle?.(new Date());
+  return Boolean(todayTitle && title === todayTitle);
+}
+
+function formatSyncedAt(date) {
+  const sameDay = new Date();
+  sameDay.setHours(0, 0, 0, 0);
+  const compare = new Date(date);
+  compare.setHours(0, 0, 0, 0);
+  if (sameDay.getTime() === compare.getTime()) {
+    return new Date(date).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+  const diffHours = (Date.now() - date.getTime()) / 3_600_000;
+  if (diffHours < 24) return `${Math.round(diffHours)}h ago`;
+  if (diffHours < 24 * 7) return `${Math.round(diffHours / 24)}d ago`;
+  return new Date(date).toLocaleDateString();
+}
+
+function renderSleepStageVisualizations() {
+  selectOuraBlocks("oura-viz-sleep-stages").forEach((container) => {
+    Array.from(container.children)
+      .filter((child) => child.classList?.contains("oura-component") && child.dataset.ouraKind === "sleep-stages")
+      .forEach((child) => child.remove());
+  });
+}
+
+function buildStageTotalsHtml(phase) {
+  if (!phase) return "";
+  const { totals } = parseSleepPhaseString(phase);
+  const order = [
+    ["Deep", "deep"],
+    ["REM", "rem"],
+    ["Light", "light"],
+    ["Awake", "awake"],
+  ];
+  const parts = order
+    .filter(([label]) => totals[label] > 0)
+    .map(([label, className]) => (
+      `<span><i class="oura-stage-dot ${className}"></i>${label} ${escapeHtml(fmtSecondsAsDuration(totals[label]) || "")}</span>`
+    )).join("");
+  return parts ? `<div class="oura-stage-totals">${parts}</div>` : "";
+}
+
+function renderTrendVisualizations() {
+  selectOuraBlocks("oura-viz-trends").forEach((container) => {
+    if (shouldSkipNestedSummaryViz(container, "oura-viz-trends")) return;
+    const text = blockText(container);
+    const rows = [];
+    const hrSeries = parseSeriesBlock(text, "heart-rate-series");
+    const hrvSeries = parseSeriesBlock(text, "hrv-series");
+    if (hrSeries.length >= 2) rows.push(seriesRow("Overnight HR", hrSeries, "bpm", "#27789d"));
+    else {
+      const summary = parseMetricSummary(text, "Heart rate");
+      if (summary) rows.push(rangeRow("Overnight HR", summary, "bpm", "#27789d"));
+    }
+    if (hrvSeries.length >= 2) rows.push(seriesRow("HRV", hrvSeries, "ms", "#7e67c5"));
+    else {
+      const summary = parseMetricSummary(text, "HRV");
+      if (summary) rows.push(rangeRow("HRV", summary, "ms", "#7e67c5"));
+    }
+    if (rows.length > 0) mountVisualization(container, "trends", rows.join("|"), rows.join(""));
+  });
+}
+
+function renderHeartRateVisualizations() {
+  selectOuraBlocks("oura-viz-heart-rate").forEach((container) => {
+    const text = blockText(container);
+    const series = parseSeriesBlock(text, "heart-rate-series");
+    const summary = parseMetricSummary(text, "Heart rate");
+    if (series.length >= 2) {
+      mountVisualization(container, "heart-rate", series.join(","), seriesRow("Day HR", series, "bpm", "#d46f2c"));
+    } else if (summary) {
+      mountVisualization(container, "heart-rate", JSON.stringify(summary), rangeRow("Day HR", summary, "bpm", "#d46f2c"));
+    }
+  });
+}
+
+function renderActivityLoadVisualizations() {
+  selectOuraBlocks("oura-data-activity").forEach((container) => {
+    const text = blockText(container);
+    const parts = [
+      ["High", parseDurationLine(text, "High activity"), "#c65c39"],
+      ["Medium", parseDurationLine(text, "Medium activity"), "#df9a3d"],
+      ["Low", parseDurationLine(text, "Low activity"), "#6cae75"],
+      ["Sedentary", parseDurationLine(text, "Sedentary"), "#9ca3af"],
+      ["Resting", parseDurationLine(text, "Resting"), "#7aa7c7"],
+    ].filter(([, seconds]) => seconds > 0);
+    const total = parts.reduce((sum, [, seconds]) => sum + seconds, 0);
+    if (!total) return;
+    const segments = parts.map(([label, seconds, color]) => {
+      const pct = (seconds / total) * 100;
+      return `<span class="oura-stack-segment" title="${escapeHtml(label)}" style="width:${pct.toFixed(2)}%;background:${color}"></span>`;
+    }).join("");
+    const legend = parts.map(([label, seconds, color]) => (
+      `<span><i style="background:${color}"></i>${escapeHtml(label)} ${formatComponentDuration(seconds)}</span>`
+    )).join("");
+    mountVisualization(container, "activity-load", parts.map(([label, seconds]) => `${label}:${seconds}`).join("|"), `<div class="oura-stack">${segments}</div><div class="oura-component-legend">${legend}</div>`);
+  });
+}
+
+function renderContributorVisualizations() {
+  selectOuraBlocks("oura-viz-contributors").forEach((container) => {
+    if (shouldSkipNestedSummaryViz(container, "oura-viz-contributors")) return;
+    const rows = parseContributorScores(blockText(container));
+    if (rows.length === 0) return;
+    const html = `<div class="oura-contrib-list">${rows.map(([label, score]) => {
+      const width = clamp(score, 0, 100);
+      return `<div class="oura-contrib-item"><div class="oura-contrib-label">${escapeHtml(label)}</div><div class="oura-contrib-track" aria-hidden="true"><span class="oura-contrib-fill" style="width:${width}%"></span></div><div class="oura-contrib-score">${score}</div></div>`;
+    }).join("")}</div>`;
+    mountVisualization(container, "contributors", JSON.stringify(rows), html);
+  });
+}
+
+function renderStressVisualizations() {
+  selectOuraBlocks("oura-viz-stress").forEach((container) => {
+    const text = blockText(container);
+    const state = text.match(/Day stress::?\s*([A-Za-z]+)/i)?.[1]?.trim()
+      || text.match(/Stress state::?\s*([A-Za-z]+)/i)?.[1]?.trim()
+      || null;
+    const parts = [
+      ["High stress", parseDurationLine(text, "High stress"), "#8b7db8"],
+      ["High recovery", parseDurationLine(text, "High recovery"), "#6aa695"],
+    ].filter(([, seconds]) => seconds > 0);
+    if (!state && parts.length === 0) return;
+    const total = parts.reduce((sum, [, seconds]) => sum + seconds, 0);
+    const stack = total > 0
+      ? `<div class="oura-stack oura-stress-stack">${parts.map(([label, seconds, color]) => {
+          const pct = (seconds / total) * 100;
+          return `<span class="oura-stack-segment" title="${escapeHtml(label)}" style="width:${pct.toFixed(2)}%;background:${color}"></span>`;
+        }).join("")}</div>`
+      : "";
+    const legend = parts.length > 0
+      ? `<div class="oura-component-legend">${parts.map(([label, seconds, color]) => (
+          `<span><i style="background:${color}"></i>${escapeHtml(label)} ${formatComponentDuration(seconds)}</span>`
+        )).join("")}</div>`
+      : "";
+    const stateChip = state ? `<div class="oura-state-chip">${escapeHtml(state)}</div>` : "";
+    mountVisualization(container, "stress", JSON.stringify({ state, parts: parts.map(([label, seconds]) => [label, seconds]) }), `${stateChip}${stack}${legend}`);
+  });
+}
+
+function renderTemperatureVisualizations() {
+  selectOuraBlocks("oura-viz-temperature").forEach((container) => {
+    const text = blockText(container);
+    const deviation = parseSignedTemperature(text, "Temperature deviation");
+    const trend = parseSignedTemperature(text, "Temperature trend");
+    if (!Number.isFinite(deviation) && !Number.isFinite(trend)) return;
+    const marker = Number.isFinite(deviation) ? clamp(((deviation + 1.5) / 3) * 100, 0, 100) : 50;
+    const trendHtml = Number.isFinite(trend) ? `<span>trend ${formatSignedNumber(trend, 2)}°C</span>` : "";
+    const html = `<div class="oura-temp-viz"><div class="oura-temp-track"><i class="oura-temp-zero"></i><span style="left:${marker.toFixed(1)}%"></span></div><div class="oura-temp-labels"><span>-1.5°C</span><strong>${Number.isFinite(deviation) ? formatSignedNumber(deviation, 2) + "°C" : "—"}</strong><span>+1.5°C</span>${trendHtml}</div></div>`;
+    mountVisualization(container, "temperature", JSON.stringify({ deviation, trend }), html);
+  });
+}
+
+function renderOxygenVisualizations() {
+  selectOuraBlocks("oura-viz-oxygen").forEach((container) => {
+    const text = blockText(container);
+    const spo2 = Number(findMetricLine(text, "SpO2 average").match(/([0-9.]+)/)?.[1]);
+    const bdi = Number(findMetricLine(text, "Breathing disturbance index").match(/([0-9.]+)/)?.[1]);
+    if (!Number.isFinite(spo2) && !Number.isFinite(bdi)) return;
+    const status = Number.isFinite(bdi) ? oxygenStatus(bdi) : "Recorded";
+    const html = `<div class="oura-oxygen-viz"><span><em>SpO2</em><strong>${Number.isFinite(spo2) ? `${spo2.toFixed(spo2 % 1 === 0 ? 0 : 1)}%` : "—"}</strong></span><span><em>Breathing disturbances</em><strong>${Number.isFinite(bdi) ? bdi : "—"}</strong></span><b>${escapeHtml(status)}</b></div>`;
+    mountVisualization(container, "oxygen", JSON.stringify({ spo2, bdi, status }), html);
+  });
+}
+
+function parseSignedTemperature(text, label) {
+  const line = findMetricLine(text, label);
+  const match = line.match(/([+-]?[0-9.]+)\s*°?C/i);
+  return match ? Number(match[1]) : null;
+}
+
+function formatSignedNumber(value, digits = 1) {
+  if (!Number.isFinite(value)) return "";
+  return `${value >= 0 ? "+" : ""}${value.toFixed(digits)}`;
+}
+
+function oxygenStatus(bdi) {
+  if (!Number.isFinite(bdi)) return "Recorded";
+  if (bdi <= 4) return "Low disturbance";
+  if (bdi <= 15) return "Some disturbance";
+  return "High disturbance";
+}
+
+function renderMyHealthVisualizations() {
+  selectOuraBlocks("oura-data-my-health").forEach((container) => {
+    const text = blockText(container);
+    const chips = [
+      ["Resilience", parseTextValue(text, "Resilience")],
+      ["Cardio age", parseTextValue(text, "Cardiovascular age")],
+      ["VO2 max", parseTextValue(text, "VO2 max")],
+    ].filter(([, value]) => value);
+    if (chips.length === 0) return;
+    const html = `<div class="oura-health-chips">${chips.map(([label, value]) => (
+      `<span class="oura-health-chip"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></span>`
+    )).join("")}</div>`;
+    mountVisualization(container, "my-health", JSON.stringify(chips), html);
+  });
+}
+
+function selectOuraBlocks(marker) {
+  const selectors = [
+    `.roam-block-container.${marker}`,
+    `.roam-block-container[data-page-links*='"${marker}"']`,
+  ];
+  return Array.from(document.querySelectorAll(selectors.join(",")))
+    .filter((container) => hasOuraMarker(container, marker));
+}
+
+function hasOuraMarker(container, marker) {
+  if (container.classList?.contains(marker)) return true;
+  return hasDotClassTag(blockLineText(container), marker);
+}
+
+function blockText(container) {
+  const blocks = [container, ...container.querySelectorAll(".roam-block-container")];
+  return blocks.map(blockLineText).filter(Boolean).join("\n");
+}
+
+function blockLineText(container) {
+  const clone = container.cloneNode(true);
+  clone.querySelectorAll(".oura-component").forEach((el) => el.remove());
+  clone.querySelectorAll(".roam-block-container").forEach((el) => el.remove());
+  const main = clone.querySelector(".rm-block-main") || clone;
+  return [main.innerText, main.textContent]
+    .filter(Boolean)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseSeriesBlock(text, key) {
+  const line = findMetricLine(text, key);
+  const match = line?.match(new RegExp(`${escapeRegExp(key)}::?\\s*([0-9][0-9., ]*)`, "i"));
+  return parseNumericSeries(match?.[1] || "");
+}
+
+function parseMetricSummary(text, label) {
+  const line = findMetricLine(text, label);
+  const pattern = new RegExp(`${escapeRegExp(label)}:\\s*([0-9.]+)\\s*[^/\\n]*avg\\s*/\\s*min\\s*([0-9.]+)\\s*/\\s*max\\s*([0-9.]+)(?:\\s*\\(([0-9]+) samples\\))?`, "i");
+  const match = line?.match(pattern);
+  if (!match) return null;
+  return {
+    avg: Number(match[1]),
+    min: Number(match[2]),
+    max: Number(match[3]),
+    count: match[4] ? Number(match[4]) : null,
+  };
+}
+
+function parseDurationLine(text, label) {
+  const line = findMetricLine(text, label);
+  if (!line) return 0;
+  const value = line.replace(new RegExp(`^\\s*${escapeRegExp(label)}:\\s*`, "i"), "");
+  const hours = Number(value.match(/([0-9.]+)\s*h/)?.[1] || 0);
+  const minutes = Number(value.match(/([0-9.]+)\s*m/)?.[1] || 0);
+  return Math.round(hours * 3600 + minutes * 60);
+}
+
+function findMetricLine(text, label) {
+  const pattern = new RegExp(`^\\s*${escapeRegExp(label)}::?\\s*`, "i");
+  return String(text).split(/\n+/).find((line) => pattern.test(line)) || "";
+}
+
+function parseSummaryScores(text, baselines = {}, contribs = {}) {
+  return ["Sleep", "Readiness", "Activity"].map((label) => {
+    const scoresLine = text.split("\n").find((l) => /^\s*Scores:/i.test(l)) || text;
+    const match = scoresLine.match(new RegExp(`\\b${label}\\s+([0-9]{1,3})\\b`, "i"));
+    const value = match ? Number(match[1]) : null;
+    const baselineKey = CHIP_BASELINE_KEYS[label];
+    const baseline = baselines[baselineKey] ?? null;
+    const delta = computeDelta(value, baseline, baselineKey);
+    const present = Number.isFinite(value);
+    const tier = present ? scoreTier(value) : null;
+    const shouldSurfaceWorst = present && (tier === "fair" || tier === "pay-attention");
+    return {
+      label,
+      value: present ? value : null,
+      tier,
+      delta,
+      worst: shouldSurfaceWorst ? worstContributors(contribs[label] || [], 2) : [],
+      present,
+    };
+  });
+}
+
+function parseSummaryStats(text, baselines = {}) {
+  const physLine = text.split("\n").find((l) => /^\s*Physiology:/i.test(l)) || text;
+  const hrv = physLine.match(/\bHRV\s+([0-9.]+)\s*ms/i)?.[1];
+  const rhr = physLine.match(/\bRHR\s+([0-9.]+)\s*bpm/i)?.[1];
+  const steps = physLine.match(/\bSteps\s+([0-9,]+)/i)?.[1];
+  const make = (label, raw, formatted) => {
+    const value = raw != null ? Number(String(raw).replace(/,/g, "")) : null;
+    const present = Number.isFinite(value);
+    const baselineKey = CHIP_BASELINE_KEYS[label];
+    const baseline = baselines[baselineKey] ?? null;
+    const delta = computeDelta(value, baseline, baselineKey);
+    return { label, value: present ? formatted : null, raw: present ? value : null, delta, present };
+  };
+  return [
+    make("HRV", hrv, hrv ? `${hrv} ms` : null),
+    make("RHR", rhr, rhr ? `${rhr} bpm` : null),
+    make("Steps", steps, steps),
+  ];
+}
+
+function parseSummaryBaselines(text) {
+  const line = text.split("\n").find((l) => /^\s*Baselines:/i.test(l));
+  if (!line) return {};
+  const tokens = line.replace(/^\s*Baselines:\s*/i, "").split(/\s*·\s*/);
+  const map = {};
+  const keyByLabel = { Sleep: "sleep_score", Readiness: "readiness_score", Activity: "activity_score", HRV: "hrv", RHR: "rhr", Steps: "steps" };
+  for (const tok of tokens) {
+    const m = tok.match(/^(\w+)\s+([0-9.]+)/);
+    if (!m) continue;
+    const key = keyByLabel[m[1]];
+    if (!key) continue;
+    map[key] = Number(m[2]);
+  }
+  return map;
+}
+
+function parseSummaryRanges(text) {
+  const line = text.split("\n").find((l) => /^\s*typical-ranges::?/i.test(l));
+  if (!line) return {};
+  const raw = line.replace(/^\s*typical-ranges::?\s*/i, "").replace(/\s+#\.[A-Za-z][-\w]*.*$/, "");
+  const result = {};
+  for (const item of raw.split(",")) {
+    const [labelRaw, rest] = item.split("=");
+    const label = labelRaw?.trim();
+    if (!label || !rest) continue;
+    const rangeMatch = rest.match(/(-?[0-9.]+)\.\.(-?[0-9.]+)/);
+    const median = Number(rest.match(/median=(-?[0-9.]+)/)?.[1]);
+    const count = Number(rest.match(/count=([0-9]+)/)?.[1]);
+    const windowDays = Number(rest.match(/window=([0-9]+)d/)?.[1]);
+    const kind = rest.match(/kind=([A-Za-z]+)/)?.[1] || "typical";
+    if (!rangeMatch) continue;
+    result[label] = {
+      low: Number(rangeMatch[1]),
+      high: Number(rangeMatch[2]),
+      median: Number.isFinite(median) ? median : null,
+      count: Number.isFinite(count) ? count : null,
+      window: Number.isFinite(windowDays) ? windowDays : null,
+      kind,
+    };
+  }
+  return result;
+}
+
+function parseKeyValueRow(text, key) {
+  const line = text.split("\n").find((l) => new RegExp(`^\\s*${escapeRegExp(key)}::?`, "i").test(l));
+  if (!line) return {};
+  const raw = line.replace(new RegExp(`^\\s*${escapeRegExp(key)}::?\\s*`, "i"), "").replace(/\s+#\.[A-Za-z][-\w]*.*$/, "");
+  const result = {};
+  for (const token of raw.split(",")) {
+    const [k, ...valueParts] = token.split("=");
+    const v = valueParts.join("=").trim();
+    if (k?.trim() && v) result[k.trim()] = v;
+  }
+  return result;
+}
+
+function parseSleepWindow(text) {
+  const row = parseKeyValueRow(text, "sleep-window");
+  if (Object.keys(row).length) return row;
+  const bedtimeMatch = text.match(/bedtime::?\s*(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})/i);
+  return bedtimeMatch ? { start: bedtimeMatch[1], end: bedtimeMatch[2] } : null;
+}
+
+function parseActivityProgress(text) {
+  const row = parseKeyValueRow(text, "activity-progress");
+  if (!Object.keys(row).length) return null;
+  return Object.fromEntries(Object.entries(row).map(([key, value]) => {
+    const numeric = Number(String(value).replace(/,/g, ""));
+    return [key, Number.isFinite(numeric) ? numeric : value];
+  }));
+}
+
+function parseDailyDrivers(text) {
+  const line = text.split("\n").find((l) => /^\s*daily-drivers::?/i.test(l));
+  if (!line) return [];
+  const raw = line.replace(/^\s*daily-drivers::?\s*/i, "").replace(/\s+#\.[A-Za-z][-\w]*.*$/, "");
+  const rows = [];
+  for (const groupPart of raw.split(",")) {
+    const [group, list] = groupPart.split("=");
+    if (!group?.trim() || !list) continue;
+    for (const item of list.split("|")) {
+      const idx = item.lastIndexOf(":");
+      if (idx < 0) continue;
+      const label = item.slice(0, idx).trim();
+      const score = Number(item.slice(idx + 1).trim());
+      if (label && Number.isFinite(score)) rows.push({ group: group.trim(), label, score });
+    }
+  }
+  return rows.sort((a, b) => a.score - b.score);
+}
+
+function parseSummaryPhase(text) {
+  return text.match(/sleep-phase-5-min::?\s*([1-4]+)/)?.[1] || null;
+}
+
+function parseHiddenContributors(text) {
+  const grab = (name) => text.match(new RegExp(`${name}-contributors::?\\s*([^\\n]+?)(?=\\s*#\\.|\\s*$)`, "i"))?.[1];
+  const parse = (s) => s
+    ? s.split(",").map((p) => {
+        const [label, score] = p.split("=");
+        return [label?.trim(), Number(score)];
+      }).filter(([l, n]) => l && Number.isFinite(n))
+    : [];
+  return {
+    Sleep: parse(grab("sleep")),
+    Readiness: parse(grab("readiness")),
+    Activity: parse(grab("activity")),
+  };
+}
+
+function worstContributors(rows, n = 2) {
+  return [...rows].sort((a, b) => a[1] - b[1]).slice(0, n);
+}
+
+function computeDelta(value, baseline, baselineKey) {
+  if (!Number.isFinite(value) || !Number.isFinite(baseline)) return null;
+  const diff = value - baseline;
+  const threshold = BASELINE_DELTA_THRESHOLDS[baselineKey] ?? 0;
+  return {
+    diff: Number(diff.toFixed(diff % 1 === 0 ? 0 : 1)),
+    arrow: diff > 0 ? "↑" : diff < 0 ? "↓" : "→",
+    significant: Math.abs(diff) >= threshold,
+  };
+}
+
+function scoreChip(score) {
+  if (!score.present) {
+    return `<span class="oura-score-chip oura-score-chip-pending"><span>${escapeHtml(score.label)}</span><strong>—</strong></span>`;
+  }
+  const tier = score.tier || "unknown";
+  const delta = score.delta ? formatDeltaSubLabel(score.delta) : "";
+  const worstHtml = score.worst.length > 0
+    ? `<div class="oura-chip-worst">${score.worst.map(([l, n]) => `<span>${escapeHtml(l)} ${n}</span>`).join(" / ")}</div>`
+    : "";
+  return `<span class="oura-score-chip oura-score-chip-${tier}"><span>${escapeHtml(score.label)}</span><strong>${score.value}</strong>${delta}</span>${worstHtml}`;
+}
+
+function statPill(stat) {
+  if (!stat.present) {
+    return `<span class="oura-stat-pill oura-stat-pill-pending"><span>${escapeHtml(stat.label)}</span><strong>—</strong></span>`;
+  }
+  const delta = stat.delta ? formatDeltaSubLabel(stat.delta) : "";
+  return `<span class="oura-stat-pill"><span>${escapeHtml(stat.label)}</span><strong>${escapeHtml(stat.value)}</strong>${delta}</span>`;
+}
+
+function formatDeltaSubLabel(delta) {
+  if (!delta) return "";
+  const cls = delta.significant ? "oura-chip-delta oura-chip-delta-significant" : "oura-chip-delta";
+  const absDiff = Math.abs(delta.diff);
+  return `<em class="${cls}" title="vs 7d baseline">${delta.arrow}${absDiff}</em>`;
+}
+
+function parseContributorScores(text) {
+  const rows = [];
+  const seen = new Set();
+  const pattern = /(?:^|\n)\s*([A-Za-z][A-Za-z /-]{1,40}?)::?\s*([0-9]{1,3})(?=\s*(?:\n|$))/g;
+  for (const match of text.matchAll(pattern)) {
+    const label = match[1].trim();
+    const score = Number(match[2]);
+    if (!Number.isFinite(score) || score < 0 || score > 100 || seen.has(label)) continue;
+    rows.push([label, score]);
+    seen.add(label);
+  }
+  return rows;
+}
+
+function parseTextValue(text, label) {
+  const escaped = escapeRegExp(label);
+  const line = text.split(/\n+/).find((l) => new RegExp(`(?:^|\\s)${escaped}::?\\s`, "i").test(l));
+  if (!line) return null;
+  const match = line.match(new RegExp(`${escaped}::?\\s*(.+?)(?=\\s+(?:[A-Z][\\w ]{2,30}::|#\\.|$))`, "i"));
+  if (!match) return null;
+  return match[1].trim().replace(/\s+#\.[A-Za-z][-\w]*/g, "") || null;
+}
+
+function chartWithValueLabels(svg, labels) {
+  if (!svg) return "";
+  const [left, center, right] = labels.map((label) => escapeHtml(label || ""));
+  return `<div class="oura-chart-with-labels">${svg}<div class="oura-chart-labels"><span>${left}</span><span>${center}</span><span>${right}</span></div></div>`;
+}
+
+function formatChartValue(value, unit = "") {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  const decimals = Math.abs(n % 1) > 0.05 ? 1 : 0;
+  const text = n.toFixed(decimals);
+  return unit && unit !== "score" ? `${text} ${unit}` : text;
+}
+
+function seriesRow(label, values, unit, color) {
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const avg = values.reduce((sum, n) => sum + n, 0) / values.length;
+  const latest = values[values.length - 1];
+  const svg = chartWithValueLabels(
+    buildSparklineSvg(values, { width: 520, height: 48, stroke: color, fill: `${color}1a` }),
+    [
+      `start ${formatChartValue(values[0], unit)}`,
+      `range ${formatChartValue(min, unit)}-${formatChartValue(max, unit)}`,
+      `latest ${formatChartValue(latest, unit)}`,
+    ],
+  );
+  return `<div class="oura-component-row"><div class="oura-component-label">${escapeHtml(label)}</div><div class="oura-component-chart">${svg}</div><div class="oura-component-stat">${avg.toFixed(1)} ${escapeHtml(unit)} avg<br><span>${formatChartValue(min, unit)}-${formatChartValue(max, unit)}</span></div></div>`;
+}
+
+function rangeRow(label, summary, unit, color) {
+  const svg = chartWithValueLabels(
+    buildRangeBarSvg(summary, { width: 520, height: 28, stroke: color }),
+    [
+      `min ${formatChartValue(summary.min, unit)}`,
+      `avg ${formatChartValue(summary.avg, unit)}`,
+      `max ${formatChartValue(summary.max, unit)}`,
+    ],
+  );
+  return `<div class="oura-component-row"><div class="oura-component-label">${escapeHtml(label)}</div><div class="oura-component-chart">${svg}</div><div class="oura-component-stat">${summary.avg.toFixed(1)} ${escapeHtml(unit)} avg<br><span>${formatChartValue(summary.min, unit)}-${formatChartValue(summary.max, unit)}</span></div></div>`;
+}
+
+function formatComponentDuration(seconds) {
+  const totalMin = Math.round(seconds / 60);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return h > 0 ? `${h}h${m ? ` ${m}m` : ""}` : `${m}m`;
+}
+
+function mountVisualization(container, kind, signature, html) {
+  const existing = Array.from(container.children)
+    .find((child) => child.classList?.contains("oura-component") && child.dataset.ouraKind === kind);
+  if (existing?.dataset.ouraSignature === signature && existing.innerHTML === html) {
+    if (kind === "summary") wireSummaryNavigation(existing);
+    return;
+  }
+  existing?.remove();
+  const main = Array.from(container.children).find((child) => child.classList?.contains("rm-block-main"))
+    || container.querySelector(".rm-block-main");
+  if (!main) return;
+  const el = document.createElement("div");
+  el.className = `oura-component oura-component-${kind}`;
+  el.dataset.ouraKind = kind;
+  el.dataset.ouraSignature = signature;
+  el.innerHTML = html;
+  main.insertAdjacentElement("afterend", el);
+  if (kind === "summary") wireSummaryNavigation(el);
+}
+
+function wireSummaryNavigation(component) {
+  if (!component || component.dataset.ouraNavBound === "true") return;
+  component.dataset.ouraNavBound = "true";
+  component.addEventListener("click", (event) => {
+    const trigger = event.target?.closest?.("[data-oura-summary-target]");
+    if (!trigger || !component.contains(trigger)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    navigateFromSummaryTrigger(trigger).catch((e) => {
+      warn("summary navigation failed", e);
+      showStatusMessage("Could not open that Oura section.", "warning");
+    });
+  }, true);
+  component.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const trigger = event.target?.closest?.("[data-oura-summary-target]");
+    if (!trigger || !component.contains(trigger)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    navigateFromSummaryTrigger(trigger).catch((e) => {
+      warn("summary keyboard navigation failed", e);
+      showStatusMessage("Could not open that Oura section.", "warning");
+    });
+  }, true);
+}
+
+function startSummaryNavigation() {
+  if (runtime.summaryNavClickHandler) return;
+  runtime.summaryNavClickHandler = (event) => {
+    const trigger = event.target?.closest?.("[data-oura-summary-target]");
+    if (!trigger || !trigger.closest?.(".oura-component-summary")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    navigateFromSummaryTrigger(trigger).catch((e) => {
+      warn("summary navigation failed", e);
+      showStatusMessage("Could not open that Oura section.", "warning");
+    });
+  };
+  runtime.summaryNavKeyHandler = (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const trigger = event.target?.closest?.("[data-oura-summary-target]");
+    if (!trigger || !trigger.closest?.(".oura-component-summary")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    navigateFromSummaryTrigger(trigger).catch((e) => {
+      warn("summary keyboard navigation failed", e);
+      showStatusMessage("Could not open that Oura section.", "warning");
+    });
+  };
+  document.addEventListener("click", runtime.summaryNavClickHandler, SUMMARY_NAV_EVENT_CAPTURE);
+  document.addEventListener("keydown", runtime.summaryNavKeyHandler, SUMMARY_NAV_EVENT_CAPTURE);
+}
+
+function stopSummaryNavigation() {
+  if (runtime.summaryNavClickHandler) {
+    document.removeEventListener("click", runtime.summaryNavClickHandler, SUMMARY_NAV_EVENT_CAPTURE);
+    runtime.summaryNavClickHandler = null;
+  }
+  if (runtime.summaryNavKeyHandler) {
+    document.removeEventListener("keydown", runtime.summaryNavKeyHandler, SUMMARY_NAV_EVENT_CAPTURE);
+    runtime.summaryNavKeyHandler = null;
+  }
+}
+
+async function navigateFromSummaryTrigger(trigger) {
+  const rawTarget = trigger.dataset.ouraSummaryTarget || "";
+  const sectionKey = SUMMARY_NAV_TARGETS[rawTarget] || rawTarget;
+  if (!sectionKey) return;
+  const summaryContainer = trigger.closest(".roam-block-container");
+  const dayISO = findDayISOForRenderedBlock(summaryContainer);
+  if (!dayISO) {
+    showStatusMessage("Could not identify this Oura day.", "warning");
+    return;
+  }
+
+  const sectionUid = findSectionUidForDayISO(dayISO, sectionKey);
+  if (sectionUid) {
+    await updateBlockOpenState(sectionUid, true);
+    await openImmediateVisualizationChildren(sectionUid);
+  }
+
+  const scrollTarget = findRenderedSectionForSummary(summaryContainer, dayISO, sectionKey);
+  if (scrollTarget) {
+    window.setTimeout(() => {
+      renderOuraVisualizations();
+      scrollTarget.scrollIntoView({ behavior: "smooth", block: "center" });
+      highlightNavigationTarget(scrollTarget);
+    }, 120);
+    return;
+  }
+
+  if (sectionUid && await openBlockInRoam(sectionUid)) return;
+  showStatusMessage(`${sectionKey} section is not visible in this view.`, "warning");
+}
+
+function findDayISOForRenderedBlock(container) {
+  let node = container;
+  while (node) {
+    if (node.classList?.contains("roam-block-container")) {
+      const match = blockText(node).match(/oura-date::?\s*(\d{4}-\d{2}-\d{2})/i);
+      if (match) return match[1];
+    }
+    node = node.parentElement?.closest?.(".roam-block-container") || null;
+  }
+  return findDayISOBySummarySourceText(blockText(container));
+}
+
+function findSectionUidForDayISO(dayISO, sectionKey) {
+  const pageUid = configuredOuraPageUid();
+  if (!pageUid) return null;
+  const roots = findDayBlocksOnOuraPage(pageUid, dayISO);
+  const root = roots[roots.length - 1];
+  if (!root) return null;
+  return findManagedChildUid(root.uid, sectionKey, dayISO);
+}
+
+function findDayISOBySummarySourceText(text) {
+  const pageUid = configuredOuraPageUid();
+  if (!pageUid) return null;
+  const sourceFingerprint = summarySourceFingerprint(text);
+  if (sourceFingerprint.length === 0) return null;
+  const roots = getBasicTreeByParentUid(pageUid);
+  for (let i = roots.length - 1; i >= 0; i -= 1) {
+    const root = roots[i];
+    const dayISO = root.children
+      ?.map((child) => dayISOFromOuraDateMarker(child.text))
+      .find(Boolean);
+    if (!dayISO) continue;
+    const summary = root.children?.find((child) => managedRootKey(child.text, dayISO) === "Daily summary");
+    if (!summary) continue;
+    const candidateFingerprint = summarySourceFingerprint(treeText(summary));
+    if (sourceFingerprint.every((part) => candidateFingerprint.includes(part))) return dayISO;
+  }
+  return null;
+}
+
+function treeText(node) {
+  if (!node) return "";
+  return [node.text || "", ...(node.children || []).map(treeText)].filter(Boolean).join("\n");
+}
+
+function summarySourceFingerprint(text) {
+  const source = String(text || "");
+  return [
+    source.match(/Scores:\s*([^#\n]+)/i)?.[1],
+    source.match(/Physiology:\s*([^#\n]+)/i)?.[1],
+    source.match(/typical-ranges::?\s*([^#\n]+)/i)?.[1],
+    source.match(/sleep-window::?\s*([^#\n]+)/i)?.[1],
+    source.match(/activity-progress::?\s*([^#\n]+)/i)?.[1],
+    source.match(/daily-drivers::?\s*([^#\n]+)/i)?.[1],
+  ]
+    .map(normalizeSummarySourceFragment)
+    .filter(Boolean);
+}
+
+function normalizeSummarySourceFragment(value) {
+  return stripDotClassTags(String(value || ""))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function openImmediateVisualizationChildren(parentUid) {
+  const children = getBasicTreeByParentUid(parentUid);
+  for (const child of children) {
+    if (hasDotClassTag(child.text, "oura-viz-sleep-stages")
+      || hasDotClassTag(child.text, "oura-viz-trends")
+      || hasDotClassTag(child.text, "oura-viz-contributors")
+      || hasDotClassTag(child.text, "oura-viz-activity-load")
+      || hasDotClassTag(child.text, "oura-viz-heart-rate")
+      || hasDotClassTag(child.text, "oura-viz-stress")
+      || hasDotClassTag(child.text, "oura-viz-temperature")
+      || hasDotClassTag(child.text, "oura-viz-oxygen")) {
+      await updateBlockOpenState(child.uid, true);
+    }
+  }
+}
+
+function findRenderedSectionForSummary(summaryContainer, dayISO, sectionKey) {
+  const dayContainer = findRenderedDayContainer(summaryContainer, dayISO);
+  const root = dayContainer || document;
+  return Array.from(root.querySelectorAll(".roam-block-container"))
+    .find((container) => managedRootKey(blockLineText(container), dayISO) === sectionKey) || null;
+}
+
+function findRenderedDayContainer(container, dayISO) {
+  let node = container;
+  while (node) {
+    if (node.classList?.contains("roam-block-container") && blockText(node).match(new RegExp(`oura-date::?\\s*${escapeRegExp(dayISO)}`, "i"))) {
+      return node;
+    }
+    node = node.parentElement?.closest?.(".roam-block-container") || null;
+  }
+  return null;
+}
+
+function highlightNavigationTarget(container) {
+  container.classList.add("oura-nav-highlight");
+  window.setTimeout(() => container.classList.remove("oura-nav-highlight"), 1200);
+}
+
+async function openBlockInRoam(uid) {
+  const openBlock = window.roamAlphaAPI?.ui?.mainWindow?.openBlock;
+  if (typeof openBlock !== "function") return false;
+  await openBlock({ block: { uid } });
+  return true;
+}
+
+function maybeSyncOnTodayDnp(extensionAPI) {
+  runtime.dnpObserverTimer = null;
+  const settings = readSettings(extensionAPI);
+  if (!settings.syncOnOpenToday || !settings.token || runtime.syncInProgress) return;
+  const title = document.querySelector(".rm-title-display")?.textContent?.trim();
+  const todayTitle = window.roamAlphaAPI?.util?.dateToPageTitle?.(new Date());
+  if (!title || !todayTitle || title !== todayTitle) return;
+  const now = Date.now();
+  if (now - runtime.lastDnpAutoSyncAt < 60_000) return;
+  const lastSync = Date.parse(extensionAPI.settings.get("lastSync") || "");
+  const staleMs = settings.staleThresholdMin * 60 * 1000;
+  if (Number.isFinite(lastSync) && now - lastSync < staleMs) return;
+  runtime.lastDnpAutoSyncAt = now;
+  void syncOura(extensionAPI, { silent: true, reason: "dnp-open" });
+}
+
+function registerSlashCommands(extensionAPI) {
+  if (!window.roamAlphaAPI?.ui?.slashCommand?.addCommand) return;
+  const add = (label, callback) => {
+    window.roamAlphaAPI.ui.slashCommand.addCommand({ label, callback });
+    runtime.slashLabels.push(label);
+  };
+  add("oura today", () => {
+    void syncOura(extensionAPI, { silent: false, reason: "slash-today" });
+    return "[[Oura Ring]] syncing today...";
+  });
+  add("oura yesterday", () => {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const title = window.roamAlphaAPI?.util?.dateToPageTitle?.(yesterday);
+    return title ? `[[${title}]] [[Oura Ring]]` : "[[Oura Ring]] yesterday";
+  });
+  add("oura sleep", () => sleepSummarySlashText(extensionAPI));
+  add("oura callout", () => "[!oura] ");
+}
+
+function unregisterSlashCommands() {
+  for (const label of runtime.slashLabels) {
+    window.roamAlphaAPI?.ui?.slashCommand?.removeCommand?.({ label });
+  }
+  runtime.slashLabels = [];
+}
+
+function registerCalloutIfNeeded(settings) {
+  if (!settings.registerCalloutType || runtime.registeredCallout) return;
+  window.roamAlphaAPI?.ui?.callout?.addType?.({ type: "oura" });
+  runtime.registeredCallout = true;
+}
+
+function unregisterCallout() {
+  if (!runtime.registeredCallout) return;
+  window.roamAlphaAPI?.ui?.callout?.removeType?.({ type: "oura" });
+  runtime.registeredCallout = false;
+}
+
+function createSettingsPanel(extensionAPI) {
+  extensionAPI.settings.panel.create({
+    tabTitle: "Oura Ring",
+    settings: [
+      {
+        id: "token",
+        name: "Oura Personal Access Token",
+        description: "Generate at https://cloud.ouraring.com/personal-access-tokens.",
+        action: { type: "input", placeholder: "paste token" },
+      },
+      {
+        id: "syncNow",
+        name: "Sync now",
+        description: "Fetch recent Oura data and update the configured Oura page.",
+        action: {
+          type: "button",
+          content: "Sync now",
+          onClick: () => syncOura(extensionAPI),
+        },
+      },
+      {
+        id: "clearToken",
+        name: "Clear token",
+        description: "Removes the saved personal access token from this graph's extension settings.",
+        action: {
+          type: "button",
+          content: "Clear token",
+          onClick: () => extensionAPI.settings.set("token", ""),
+        },
+      },
+      {
+        id: "ouraPageTitle",
+        name: "Oura page title",
+        description: "Canonical Roam page for synced Oura data.",
+        action: { type: "input", placeholder: DEFAULT_OURA_PAGE },
+      },
+      {
+        id: "syncInterval",
+        name: "Sync interval",
+        description: "Automatic sync while Roam is open.",
+        action: { type: "select", items: ["Manual", "30m", "1h", "12h", "24h"] },
+      },
+      {
+        id: "daysToSync",
+        name: "Recent sync window",
+        description: "Days fetched during normal sync. Max 90.",
+        action: { type: "input", placeholder: String(DEFAULT_DAYS_TO_SYNC) },
+      },
+      {
+        id: "backfillDays",
+        name: "First sync / backfill window",
+        description: "Days fetched before the first successful sync or when Backfill now is clicked. Default 90; max 730.",
+        action: { type: "input", placeholder: String(DEFAULT_BACKFILL_DAYS) },
+      },
+      {
+        id: "backfillNow",
+        name: "Backfill now",
+        description: "Run a one-time historical import using the backfill window; recurring sync remains small.",
+        action: {
+          type: "button",
+          content: "Backfill now",
+          onClick: () => {
+            const current = readSettings(extensionAPI);
+            return syncOura(extensionAPI, { daysOverride: current.backfillDays, reason: "backfill" });
+          },
+        },
+      },
+      {
+        id: "embedOnDaily",
+        name: "Daily Note summary embeds",
+        description: "Adds a block embed only when the Daily Note already exists.",
+        action: { type: "switch" },
+      },
+      {
+        id: "embedPosition",
+        name: "Daily Note summary position",
+        description: "Where to place the embed when a Daily Note exists.",
+        action: { type: "select", items: ["bottom", "top"] },
+      },
+      {
+        id: "syncOnOpenToday",
+        name: "Refresh today's Daily Note on open",
+        description: "Checks for stale data when today's Daily Note opens. Useful with Manual, 12h, or 24h sync.",
+        action: { type: "switch" },
+      },
+      {
+        id: "registerCalloutType",
+        name: "Register [!oura] callout",
+        description: "Adds Oura to Roam's callout type picker.",
+        action: { type: "switch" },
+      },
+      {
+        id: "includeHeartRate",
+        name: "Extra data: daytime heart rate",
+        action: { type: "switch" },
+      },
+      {
+        id: "includeSpo2",
+        name: "Extra data: SpO2",
+        action: { type: "switch" },
+      },
+      {
+        id: "includeStress",
+        name: "Extra data: stress",
+        action: { type: "switch" },
+      },
+      {
+        id: "includeResilience",
+        name: "Extra data: resilience",
+        action: { type: "switch" },
+      },
+      {
+        id: "includeCardiovascularAge",
+        name: "Extra data: cardiovascular age",
+        action: { type: "switch" },
+      },
+      {
+        id: "includeVo2Max",
+        name: "Extra data: VO2 max",
+        action: { type: "switch" },
+      },
+      {
+        id: "staleThresholdMin",
+        name: "Refresh threshold",
+        description: "Minutes before today's Daily Note open can trigger another background sync.",
+        action: { type: "input", placeholder: "60" },
+      },
+      {
+        id: "debugLogs",
+        name: "Debug logs",
+        action: { type: "switch" },
+      },
+    ],
+  });
+}
+
+const onload = async ({ extensionAPI }) => {
+  runtime.extensionAPI = extensionAPI;
+  injectExtensionCss();
+  createSettingsPanel(extensionAPI);
+  const settings = readSettings(extensionAPI);
+  registerCalloutIfNeeded(settings);
+  const storedLastSync = Date.parse(extensionAPI.settings.get("lastSync") || "");
+  if (Number.isFinite(storedLastSync)) runtime.lastSyncAt = new Date(storedLastSync);
+
+  extensionAPI.ui.commandPalette.addCommand({
+    label: "Oura: Sync now",
+    callback: () => syncOura(extensionAPI),
+  });
+  extensionAPI.ui.commandPalette.addCommand({
+    label: "Oura: Open Oura page",
+    callback: () => {
+      const pageTitle = readSettings(extensionAPI).pageTitle;
+      window.roamAlphaAPI?.ui?.mainWindow?.openPage?.({ page: { title: pageTitle } });
+    },
+  });
+
+  registerSlashCommands(extensionAPI);
+  startSummaryNavigation();
+  startDnpObserver(extensionAPI);
+  startVisualizationObserver();
+  runtime.intervalId = window.setInterval(intervalCheck, SYNC_TICK_MS);
+  runtime.initialTimerId = window.setTimeout(intervalCheck, 5000);
+  window.__ouraRoamExtension = {
+    syncOura: () => syncOura(extensionAPI),
+    cleanupDuplicateDayRoots: () => cleanupDuplicateDayRoots(extensionAPI),
+    renderOuraVisualizations,
+  };
+  log("loaded");
+};
+
+const onunload = () => {
+  if (runtime.intervalId) window.clearInterval(runtime.intervalId);
+  if (runtime.initialTimerId) window.clearTimeout(runtime.initialTimerId);
+  if (runtime.dnpObserverTimer) window.clearTimeout(runtime.dnpObserverTimer);
+  runtime.observer?.disconnect();
+  cleanupVisualizations();
+  stopSummaryNavigation();
+  unregisterSlashCommands();
+  unregisterCallout();
+  removeExtensionCss();
+  delete window.__ouraRoamExtension;
+  runtime.extensionAPI = null;
+  runtime.syncInProgress = false;
+  log("unloaded");
+};
+
+export default { onload, onunload };

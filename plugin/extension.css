@@ -1,0 +1,1230 @@
+/* Oura Ring → Roam — bundled styles
+ * Loaded by Roam Depot's developer-mode URL loader.
+ * Targets:
+ *   1. Score tier classes emitted by the extension on score blocks
+ *      (#.oura-score-optimal | -good | -fair | -pay-attention)
+ *   2. Free `[data-page-links*='"Oura Ring"']` selector that Roam adds
+ *      automatically to every block whose tree references the Oura Ring page
+ */
+
+/* --- 1. Hide the visible #.oura-* marker tag pills ---
+ * Roam's `#.classname` syntax should auto-hide the tag, but the auto-hide
+ * does not always cascade — notably inside `{{[[embed]]: ...}}` wrappers.
+ * Cover both data-tag shapes Roam emits: ".oura-foo" (leading dot, what
+ * #.classname actually produces) and "oura-foo" (defensive). Same for the
+ * extension-owned hidden-source marker so embedded source rows stay hidden.
+ */
+.rm-page-ref[data-tag^=".oura-"],
+.rm-page-ref[data-tag^="oura-"],
+.rm-page-ref[data-tag=".rm-hide"],
+.rm-page-ref[data-tag="rm-hide"],
+.rm-page-ref[data-tag=".oura-source-hidden"],
+.rm-page-ref[data-tag="oura-source-hidden"] {
+  display: none !important;
+}
+
+/* Hide extension-owned machine-readable source rows while keeping them
+ * available to DOM renderers through textContent. We do not define Roam's
+ * internal `.rm-hide` globally; the plugin owns the `oura-source-hidden` hook.
+ */
+.roam-block-container.oura-source-hidden,
+.roam-block-container[data-page-links*='"oura-source-hidden"'] {
+  display: none !important;
+}
+
+/* --- 2. Score tier accents on the block itself ---
+ * Roam applies the class to the .roam-block-container of the host block.
+ */
+.roam-block-container.rm-not-focused.oura-score-optimal > .rm-block-main,
+.rm-block-container.oura-score-optimal > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-score-optimal"'] > .rm-block-main,
+.rm-block-container.oura-score-good > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-score-good"'] > .rm-block-main,
+.rm-block-container.oura-score-fair > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-score-fair"'] > .rm-block-main,
+.rm-block-container.oura-score-pay-attention > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-score-pay-attention"'] > .rm-block-main {
+  border-left: 2px solid rgba(47, 118, 136, 0.20);
+  padding-left: 6px;
+  background: transparent;
+}
+
+/* --- 3. Subtle accent on every Oura block via free data-page-links selector ---
+ * Any block whose block-string references [[Oura Ring]] (e.g. the day-parent
+ * `[[May 21st, 2026]]` block on the Oura Ring page) gets this attribute for free.
+ * Note: only the directly referencing block carries it, not its children.
+ * We use a soft left tint to mark the day-parent.
+ */
+.roam-block-container[data-page-links*='"Oura Ring"'] > .rm-block-main {
+  border-left: 2px solid #ff7a00;          /* Oura orange */
+  padding-left: 6px;
+}
+
+/* --- 4. Section hooks emitted by the extension ---
+ * These are deliberately restrained: Roam should still feel like Roam, with
+ * just enough structure for repeated biometric data.
+ */
+.roam-block-container.oura-section > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-section"'] > .rm-block-main {
+  padding-top: 1px;
+  padding-bottom: 1px;
+}
+
+.roam-block-container.oura-day > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-day"'] > .rm-block-main {
+  margin-top: 2px;
+}
+
+.roam-block-container.oura-viz-sleep-stages > .rm-block-main,
+.roam-block-container.oura-viz-trends > .rm-block-main,
+.roam-block-container.oura-viz-heart-rate > .rm-block-main,
+.roam-block-container.oura-viz-summary > .rm-block-main,
+.roam-block-container.oura-viz-contributors > .rm-block-main,
+.roam-block-container.oura-viz-stress > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-viz-sleep-stages"'] > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-viz-trends"'] > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-viz-heart-rate"'] > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-viz-summary"'] > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-viz-contributors"'] > .rm-block-main,
+.roam-block-container[data-page-links*='"oura-viz-stress"'] > .rm-block-main {
+  border-left: 2px solid rgba(39, 120, 157, 0.45);
+  padding-left: 6px;
+  background: rgba(39, 120, 157, 0.04);
+}
+
+/* --- 5. Custom callout type registered as [!oura] ---
+ */
+.rm-callout--oura {
+  --callout-color: #ff7a00;
+}
+
+.rm-callout--oura .rm-callout__icon::before {
+  content: "O";
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-weight: 700;
+}
+
+/* --- 6. Make the [[Oura Ring]] page-ref pill itself read as a brand chip ---
+ */
+.rm-page-ref[data-tag="Oura Ring"] {
+  background: rgba(255, 122, 0, 0.10);
+  color: #cc6200;
+}
+
+/* --- 7. Attribute keys (the part before ::) ---
+ * Roam already styles these but we tighten spacing for the dense Oura layout.
+ */
+.roam-block-container .rm-attr-ref + span {
+  margin-left: 0.25em;
+}
+
+/* --- 8. Extension-owned visual components ---
+ * These are disposable renderings of canonical source blocks. The source
+ * values remain editable/queryable Roam blocks underneath each section.
+ */
+.oura-component {
+  box-sizing: border-box;
+  max-width: min(680px, 100%);
+  margin: 3px 0 3px 28px;
+  padding: 5px 7px;
+  border: 1px solid rgba(17, 24, 39, 0.08);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #24313d;
+  font-size: 10.5px;
+  line-height: 1.28;
+}
+
+.rm-embed-container .oura-component,
+.rm-embed-inner-block-hide .oura-component {
+  margin-left: 40px;
+}
+
+.oura-component svg {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+
+.oura-component-row {
+  display: grid;
+  grid-template-columns: 84px minmax(160px, 1fr) 96px;
+  gap: 8px;
+  align-items: center;
+}
+
+.oura-component-row + .oura-component-row {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(17, 24, 39, 0.06);
+}
+
+.oura-component-label {
+  font-weight: 650;
+  color: #1f2933;
+}
+
+.oura-component-stat {
+  color: #4b5563;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.oura-component-stat span {
+  color: #6b7280;
+}
+
+.oura-chart-with-labels {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.oura-chart-labels {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: #687586;
+  font-size: 8.5px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.oura-chart-labels span:nth-child(2) {
+  text-align: center;
+}
+
+.oura-chart-labels span:last-child {
+  text-align: right;
+}
+
+.oura-component-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  margin-top: 6px;
+  color: #586575;
+}
+
+.oura-component-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.oura-component-legend i,
+.oura-stage-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.oura-stage-dot.awake { background: #9ca3af; }
+.oura-stage-dot.rem { background: #9b87d9; }
+.oura-stage-dot.light { background: #7aa7c7; }
+.oura-stage-dot.deep { background: #3f6f8f; }
+
+.oura-stack {
+  display: flex;
+  width: 100%;
+  height: 12px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.08);
+}
+
+.oura-stack-segment {
+  min-width: 2px;
+  height: 100%;
+}
+
+.oura-component-summary {
+  max-width: min(680px, 100%);
+  padding: 5px 7px;
+  container-type: inline-size;
+}
+
+.oura-daily-report {
+  display: grid;
+  gap: 4px;
+  color: #25313d;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.oura-summary-nav,
+.oura-summary-nav-surface {
+  border-radius: 4px;
+}
+
+.oura-summary-nav {
+  appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.oura-summary-nav-surface {
+  cursor: pointer;
+}
+
+.oura-summary-nav:hover,
+.oura-summary-nav:focus-visible,
+.oura-summary-nav-surface:hover,
+.oura-summary-nav-surface:focus-visible {
+  outline: none;
+  background: rgba(39, 120, 157, 0.055);
+  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.18);
+}
+
+.oura-readiness-header {
+  display: grid;
+  grid-template-columns: minmax(120px, auto) minmax(120px, 1fr);
+  gap: 3px 8px;
+  align-items: center;
+}
+
+.oura-readiness-header > div:first-child {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.oura-kicker,
+.oura-row-label {
+  display: block;
+  color: #687586;
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.oura-readiness-header strong {
+  color: #152633;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.oura-status-label {
+  color: #27789d;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.oura-readiness-context {
+  justify-self: end;
+  color: #687586;
+  font-size: 9px;
+}
+
+.oura-score-range-wrap {
+  position: relative;
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 2px;
+}
+
+.oura-score-range {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(39, 120, 157, 0.10);
+}
+
+.oura-score-range-band,
+.oura-score-range-median,
+.oura-score-range-marker {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.oura-score-range-band {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(39, 120, 157, 0.35);
+}
+
+.oura-score-range-median {
+  width: 1px;
+  height: 8px;
+  background: rgba(39, 120, 157, 0.46);
+}
+
+.oura-score-range-marker {
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #27789d;
+  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.45);
+}
+
+.oura-score-range-labels {
+  display: flex;
+  justify-content: space-between;
+  color: #748092;
+  font-size: 8.5px;
+  line-height: 1;
+}
+
+.oura-sleep-module {
+  display: grid;
+  gap: 4px;
+  margin: -1px;
+  padding: 3px 1px 1px;
+}
+
+.oura-module-header {
+  display: flex;
+  gap: 6px;
+  justify-content: space-between;
+  align-items: end;
+}
+
+.oura-module-header strong {
+  display: block;
+  color: #152633;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.05;
+}
+
+.oura-sleep-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  justify-content: flex-end;
+  color: #536273;
+  font-size: 9px;
+  text-align: right;
+}
+
+.oura-sleep-score {
+  color: #3f6f8f;
+  font-weight: 650;
+}
+
+.oura-sleep-chart {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  min-height: 46px;
+  padding-top: 16px;
+}
+
+.oura-empty-chart {
+  min-height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: rgba(63, 111, 143, 0.07);
+  color: #748092;
+  font-size: 10px;
+}
+
+.oura-score-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  align-items: center;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(17, 24, 39, 0.07);
+}
+
+.oura-score-strip-item {
+  display: inline-flex;
+  gap: 4px;
+  align-items: baseline;
+  min-width: 88px;
+  padding: 1px 2px;
+  color: #445365;
+}
+
+.oura-score-strip-item em {
+  color: #687586;
+  font-style: normal;
+  font-size: 8.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.oura-score-strip-item strong {
+  color: #152633;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.oura-score-strip-item small {
+  color: #27789d;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.oura-score-strip-range {
+  flex: 1 1 180px;
+  min-width: 180px;
+}
+
+.oura-score-strip-status {
+  margin-left: auto;
+  color: #687586;
+  font-size: 9px;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.oura-context-band {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  padding-top: 4px;
+  border-top: 1px solid rgba(17, 24, 39, 0.07);
+}
+
+.oura-recovery-row,
+.oura-activity-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  align-items: center;
+  padding-top: 4px;
+  border-top: 1px solid rgba(17, 24, 39, 0.07);
+}
+
+.oura-context-band .oura-recovery-row,
+.oura-context-band .oura-activity-row {
+  min-width: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.oura-context-band .oura-row-label {
+  flex: 0 0 100%;
+}
+
+.oura-recovery-metric em {
+  color: #687586;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.oura-recovery-metric {
+  display: inline-grid;
+  gap: 1px;
+  min-width: 56px;
+  padding: 1px 2px;
+  text-align: left;
+}
+
+.oura-recovery-metric strong,
+.oura-activity-row strong {
+  color: #24313d;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.oura-recovery-metric small,
+.oura-activity-row small {
+  color: #687586;
+  font-size: 8.5px;
+}
+
+.oura-activity-row {
+  color: #536273;
+  width: 100%;
+  text-align: left;
+}
+
+.oura-activity-row > span:not(.oura-row-label) {
+  color: #c87a3d;
+  font-weight: 600;
+}
+
+.oura-activity-progress {
+  flex: 1 1 82px;
+  max-width: 132px;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(200, 122, 61, 0.15);
+}
+
+.oura-activity-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: rgba(200, 122, 61, 0.75);
+}
+
+.oura-nav-highlight > .rm-block-main {
+  background: rgba(39, 120, 157, 0.10) !important;
+  box-shadow: inset 2px 0 0 rgba(39, 120, 157, 0.55);
+}
+
+.oura-section-card {
+  display: grid;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.oura-section-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.oura-section-title {
+  color: #1f2933;
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+}
+
+.oura-section-score {
+  display: inline-flex;
+  gap: 5px;
+  align-items: baseline;
+}
+
+.oura-section-score strong {
+  color: #152633;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.oura-section-score span {
+  color: #27789d;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.oura-section-mini-chart {
+  display: grid;
+  gap: 2px;
+}
+
+.oura-section-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+
+.oura-section-stats span {
+  display: inline-grid;
+  gap: 1px;
+  min-width: 58px;
+}
+
+.oura-section-stats em,
+.oura-section-stack-legend em {
+  color: #687586;
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.oura-section-stats strong {
+  color: #24313d;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.oura-section-stats-secondary {
+  padding-top: 5px;
+  border-top: 1px solid rgba(17, 24, 39, 0.06);
+}
+
+.oura-section-drivers {
+  display: grid;
+  gap: 4px;
+}
+
+.oura-section-drivers div {
+  display: grid;
+  grid-template-columns: minmax(108px, 148px) minmax(110px, 1fr) 30px;
+  gap: 7px;
+  align-items: center;
+}
+
+.oura-section-drivers span {
+  color: #394656;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oura-section-drivers i,
+.oura-section-progress,
+.oura-section-stack {
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.08);
+}
+
+.oura-section-drivers i {
+  height: 6px;
+}
+
+.oura-section-drivers b,
+.oura-section-progress span,
+.oura-section-stack span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+}
+
+.oura-section-drivers b {
+  border-radius: inherit;
+  background: #27789d;
+}
+
+.oura-section-drivers em {
+  color: #526171;
+  font-style: normal;
+  text-align: right;
+}
+
+.oura-section-progress,
+.oura-section-stack {
+  height: 7px;
+}
+
+.oura-section-progress span {
+  border-radius: inherit;
+  background: rgba(200, 122, 61, 0.76);
+}
+
+.oura-section-progress-label {
+  color: #687586;
+  font-size: 10px;
+}
+
+.oura-section-stack {
+  display: flex;
+}
+
+.oura-section-stack-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.oura-section-stack-legend em {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  text-transform: none;
+}
+
+.oura-section-stack-legend i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.oura-summary-scores,
+.oura-summary-stats,
+.oura-health-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.oura-summary-stats {
+  margin-top: 6px;
+}
+
+.oura-score-chip,
+.oura-stat-pill,
+.oura-health-chip,
+.oura-state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 1px solid rgba(17, 24, 39, 0.08);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #364252;
+  white-space: nowrap;
+}
+
+.oura-score-chip span,
+.oura-stat-pill span,
+.oura-health-chip span {
+  color: #687586;
+}
+
+.oura-score-chip strong,
+.oura-stat-pill strong,
+.oura-health-chip strong {
+  color: #1f2933;
+  font-weight: 650;
+}
+
+.oura-score-chip-optimal {
+  border-color: rgba(47, 118, 136, 0.16);
+  background: rgba(255, 255, 255, 0.68);
+}
+
+.oura-score-chip-good {
+  border-color: rgba(47, 118, 136, 0.16);
+  background: rgba(255, 255, 255, 0.68);
+}
+
+.oura-score-chip-fair {
+  border-color: rgba(47, 118, 136, 0.16);
+  background: rgba(255, 255, 255, 0.68);
+}
+
+.oura-score-chip-pay-attention {
+  border-color: rgba(47, 118, 136, 0.16);
+  background: rgba(255, 255, 255, 0.68);
+}
+
+.oura-contrib-list {
+  display: grid;
+  gap: 5px;
+}
+
+.oura-contrib-item {
+  display: grid;
+  grid-template-columns: minmax(110px, 160px) minmax(120px, 1fr) 34px;
+  gap: 8px;
+  align-items: center;
+}
+
+.oura-contrib-label {
+  color: #394656;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oura-contrib-track {
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.08);
+}
+
+.oura-contrib-fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: inherit;
+  background: #27789d;
+}
+
+.oura-contrib-score {
+  color: #526171;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.oura-stress-stack {
+  margin-top: 7px;
+}
+
+.oura-state-chip {
+  margin-bottom: 2px;
+  font-weight: 600;
+}
+
+.oura-week-report {
+  display: grid;
+  gap: 12px;
+}
+
+.oura-week-section {
+  display: grid;
+  gap: 7px;
+}
+
+.oura-week-title {
+  color: #1f2933;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.oura-week-sleep-row,
+.oura-week-metric {
+  display: grid;
+  grid-template-columns: 44px minmax(140px, 1fr) minmax(92px, auto);
+  gap: 8px;
+  align-items: center;
+  color: #536273;
+  font-size: 11px;
+}
+
+.oura-week-sleep-row em,
+.oura-week-metric em {
+  color: #687586;
+  font-style: normal;
+  text-align: right;
+}
+
+.oura-week-sleep-track {
+  position: relative;
+  height: 13px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(63, 111, 143, 0.10);
+}
+
+.oura-week-sleep-track i {
+  position: absolute;
+  top: 3px;
+  height: 7px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(122, 167, 199, 0.85), rgba(63, 111, 143, 0.95));
+}
+
+.oura-week-metric {
+  grid-template-columns: 72px minmax(140px, 1fr) 62px 78px;
+}
+
+.oura-week-metric strong {
+  color: #24313d;
+  font-size: 12px;
+}
+
+.oura-week-chip-row,
+.oura-week-events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+}
+
+.oura-week-chip-row span,
+.oura-week-events span {
+  color: #445365;
+  font-size: 11px;
+}
+
+.oura-week-chip-row strong {
+  color: #1f2933;
+}
+
+.oura-week-events em {
+  margin-right: 4px;
+  color: #687586;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.oura-temp-viz {
+  display: grid;
+  gap: 5px;
+}
+
+.oura-temp-track {
+  position: relative;
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(63, 111, 143, 0.18), rgba(150, 162, 175, 0.14), rgba(212, 111, 44, 0.18));
+}
+
+.oura-temp-track span,
+.oura-temp-zero {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.oura-temp-track span {
+  width: 9px;
+  height: 9px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #d46f2c;
+  box-shadow: 0 0 0 1px rgba(17, 24, 39, 0.16);
+}
+
+.oura-temp-zero {
+  left: 50%;
+  width: 1px;
+  height: 12px;
+  background: rgba(17, 24, 39, 0.22);
+}
+
+.oura-temp-labels,
+.oura-oxygen-viz {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  color: #687586;
+  font-size: 11px;
+}
+
+.oura-temp-labels strong,
+.oura-oxygen-viz strong {
+  color: #24313d;
+  font-size: 13px;
+}
+
+.oura-oxygen-viz span {
+  display: inline-grid;
+  gap: 1px;
+  min-width: 90px;
+}
+
+.oura-oxygen-viz em {
+  color: #687586;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.oura-oxygen-viz b {
+  color: #27789d;
+  font-size: 11px;
+}
+
+@media (max-width: 720px) {
+  .oura-component {
+    margin-left: 8px;
+  }
+
+  .oura-readiness-header {
+    grid-template-columns: 1fr;
+    align-items: start;
+  }
+
+  .oura-readiness-context {
+    justify-self: start;
+  }
+
+  .oura-module-header {
+    align-items: start;
+    flex-direction: column;
+  }
+
+  .oura-sleep-meta {
+    justify-content: flex-start;
+    text-align: left;
+  }
+
+  .oura-component-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .oura-week-sleep-row,
+  .oura-week-metric {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .oura-week-sleep-row em,
+  .oura-week-metric em {
+    text-align: left;
+  }
+
+  .oura-component-stat {
+    text-align: left;
+  }
+
+  .oura-contrib-item {
+    grid-template-columns: minmax(0, 1fr) 34px;
+  }
+
+  .oura-contrib-track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .oura-section-drivers div {
+    grid-template-columns: minmax(0, 1fr) 30px;
+  }
+
+  .oura-section-drivers i {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+@container (max-width: 520px) {
+  .oura-context-band {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .oura-readiness-header {
+    grid-template-columns: 1fr;
+    align-items: start;
+  }
+
+  .oura-readiness-context {
+    justify-self: start;
+  }
+
+  .oura-module-header {
+    align-items: start;
+    flex-direction: column;
+  }
+
+  .oura-sleep-meta {
+    justify-content: flex-start;
+    text-align: left;
+  }
+
+  .oura-module-header strong {
+    font-size: 13px;
+  }
+
+  .oura-week-sleep-row,
+  .oura-week-metric {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .oura-week-sleep-row em,
+  .oura-week-metric em {
+    text-align: left;
+  }
+}
+
+/* --- Partial-day chips: muted placeholders for not-yet-synced metrics --- */
+.oura-score-chip-pending,
+.oura-stat-pill-pending {
+  opacity: 0.55;
+  color: #97a3b1;
+  background: rgba(150, 162, 175, 0.06);
+  border-style: dashed;
+  border-color: rgba(150, 162, 175, 0.30);
+}
+
+.oura-score-chip-pending strong,
+.oura-stat-pill-pending strong {
+  color: #97a3b1;
+  font-weight: 500;
+}
+
+/* --- Δ vs baseline (neutral arrow, no red/green per Oura conventions) --- */
+.oura-chip-delta {
+  margin-left: 6px;
+  color: #6b7280;
+  font-style: normal;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.oura-chip-delta-significant {
+  color: #364252;
+  font-weight: 600;
+}
+
+/* --- Worst-2 contributors surfaced inline below each chip --- */
+.oura-chip-worst {
+  display: block;
+  width: 100%;
+  margin: 2px 0 0 4px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(150, 162, 175, 0.30);
+  color: #687586;
+  font-size: 10.5px;
+}
+
+.oura-chip-worst span + span::before {
+  content: " / ";
+  color: #b6bdc7;
+}
+
+/* --- Hypnogram time anchors + stage totals --- */
+.oura-stage-anchors {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 3px;
+  padding: 0 1px;
+  font-size: 9.5px;
+  color: #687586;
+  font-variant-numeric: tabular-nums;
+}
+
+.oura-stage-anchors span {
+  position: relative;
+  padding-top: 3px;
+}
+
+.oura-stage-anchors span::before {
+  content: "";
+  position: absolute;
+  top: -3px;
+  width: 1px;
+  height: 5px;
+  background: rgba(63, 111, 143, 0.42);
+}
+
+.oura-stage-anchors span:first-child::before {
+  left: 0;
+}
+
+.oura-stage-anchors span:last-child::before {
+  right: 0;
+}
+
+.oura-sleep-chart .oura-stage-anchors {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 1;
+  margin-top: 0;
+  color: #24313d;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.oura-sleep-chart .oura-stage-anchors span {
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72);
+  padding-top: 0;
+}
+
+.oura-sleep-chart .oura-stage-anchors span::before {
+  top: 12px;
+  height: 12px;
+  background: rgba(63, 111, 143, 0.68);
+}
+
+.oura-stage-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  margin-top: 3px;
+  color: #4b5563;
+  font-size: 10px;
+}
+
+.oura-stage-totals span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* --- Page-level weekly surface --- */
+.oura-component-week-summary {
+  max-width: min(780px, 100%);
+}

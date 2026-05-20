@@ -1,0 +1,8 @@
+.DS_Store
+node_modules/
+npm-debug.log*
+.env
+.env.*
+.claude/settings.local.json
+sources/roam-help/
+sources/roam-developer-docs/
