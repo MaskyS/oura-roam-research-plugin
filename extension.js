@@ -2135,6 +2135,34 @@ function isEmbedForUid(text, uid) {
     .test(String(text || ""));
 }
 
+function isDailyEmbedText(text, embedTargetUid, legacyRootUid) {
+  return isEmbedForUid(text, embedTargetUid) || Boolean(legacyRootUid && isEmbedForUid(text, legacyRootUid));
+}
+
+function needsPostEmbedCursorBlock(pageUid, embedTargetUid, legacyRootUid) {
+  const topLevelBlocks = getBasicTreeByParentUid(pageUid);
+  const embedOrders = topLevelBlocks
+    .filter((block) => isDailyEmbedText(block.text, embedTargetUid, legacyRootUid))
+    .map((block) => block.order);
+  const lastEmbedOrder = embedOrders.length ? Math.max(...embedOrders) : -1;
+  const hasBlankAfterEmbed = topLevelBlocks
+    .some((block) => block.order > lastEmbedOrder && !String(block.text || "").trim());
+  if (hasBlankAfterEmbed) return false;
+  return !topLevelBlocks.some((block) => {
+    const text = String(block.text || "");
+    return text.trim() && !isDailyEmbedText(text, embedTargetUid, legacyRootUid);
+  });
+}
+
+async function ensurePostEmbedCursorBlock(pageUid, embedTargetUid, legacyRootUid) {
+  if (!needsPostEmbedCursorBlock(pageUid, embedTargetUid, legacyRootUid)) return;
+  const uid = window.roamAlphaAPI.util.generateUID();
+  await mutateRoam(() => window.roamAlphaAPI.data.block.create({
+    location: { "parent-uid": pageUid, order: "last" },
+    block: { string: " ", uid },
+  }));
+}
+
 async function ensureEmbedOnDNP(dayISO, target, settings) {
   if (!settings.embedOnDaily) return;
   const embedTargetUid = typeof target === "string" ? target : target?.summaryUid;
@@ -2148,7 +2176,10 @@ async function ensureEmbedOnDNP(dayISO, target, settings) {
     return;
   }
   const existingRef = blockRefsOnPage(pageUid, embedTargetUid)[0];
-  if (existingRef) return;
+  if (existingRef) {
+    await ensurePostEmbedCursorBlock(pageUid, embedTargetUid, legacyRootUid);
+    return;
+  }
 
   if (legacyRootUid && legacyRootUid !== embedTargetUid) {
     let migrated = false;
@@ -2157,7 +2188,10 @@ async function ensureEmbedOnDNP(dayISO, target, settings) {
       await updateBlockString(uid, embedString(embedTargetUid));
       migrated = true;
     }
-    if (migrated) return;
+    if (migrated) {
+      await ensurePostEmbedCursorBlock(pageUid, embedTargetUid, legacyRootUid);
+      return;
+    }
   }
 
   const newUid = window.roamAlphaAPI.util.generateUID();
@@ -2165,6 +2199,7 @@ async function ensureEmbedOnDNP(dayISO, target, settings) {
     location: { "parent-uid": pageUid, order: embedOrder(settings.embedPosition) },
     block: { string: embedString(embedTargetUid), uid: newUid },
   }));
+  await ensurePostEmbedCursorBlock(pageUid, embedTargetUid, legacyRootUid);
 }
 
 function embedOrder(position) {
