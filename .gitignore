@@ -4,5 +4,19 @@ npm-debug.log*
 .env
 .env.*
 .claude/settings.local.json
-sources/roam-help/
-sources/roam-developer-docs/
+
+# Research material — kept locally, not published.
+sources/
+
+# Internal planning/audit docs — kept locally, not published.
+00-sources.md
+01-roamjs-oura-ring.md
+02-avelino-roamresearch-ouraring.md
+03-api-surface-and-blind-spots.md
+04-roam-plugin-affordances.md
+05-new-plugin-plan.md
+07-roam-native-structures.md
+08-visualization-data-shape.md
+09-oura-mobile-app-design.md
+10-product-experience-and-daily-note-design.md
+11-visualization-audit-and-roadmap.md

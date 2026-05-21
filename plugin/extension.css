@@ -78,13 +78,11 @@
 .roam-block-container.oura-viz-sleep-stages > .rm-block-main,
 .roam-block-container.oura-viz-trends > .rm-block-main,
 .roam-block-container.oura-viz-heart-rate > .rm-block-main,
-.roam-block-container.oura-viz-summary > .rm-block-main,
 .roam-block-container.oura-viz-contributors > .rm-block-main,
 .roam-block-container.oura-viz-stress > .rm-block-main,
 .roam-block-container[data-page-links*='"oura-viz-sleep-stages"'] > .rm-block-main,
 .roam-block-container[data-page-links*='"oura-viz-trends"'] > .rm-block-main,
 .roam-block-container[data-page-links*='"oura-viz-heart-rate"'] > .rm-block-main,
-.roam-block-container[data-page-links*='"oura-viz-summary"'] > .rm-block-main,
 .roam-block-container[data-page-links*='"oura-viz-contributors"'] > .rm-block-main,
 .roam-block-container[data-page-links*='"oura-viz-stress"'] > .rm-block-main {
   border-left: 2px solid rgba(39, 120, 157, 0.45);
@@ -300,17 +298,69 @@
   container-type: inline-size;
 }
 
+/* --- Daily Summary card ---
+ * Three weights only: 400 body context, 600 labels/values, 700 headlines.
+ * Three sizes that matter: 9px kicker, 13px values, 28px sleep headline.
+ * One stroke (the outer card). One separator (the region divider when
+ * expanded). No tier-color left-bars; tier color only on the status word.
+ */
 .oura-daily-report {
+  --oura-kicker: #6b7686;
+  --oura-label: #525e6d;
+  --oura-value: #1a2530;
+  --oura-context: #6b7686;
+  --oura-soft-bg: rgba(39, 120, 157, 0.05);
+  --oura-soft-stroke: rgba(39, 120, 157, 0.18);
   display: grid;
-  gap: 5px;
-  color: #25313d;
-  font-variant-numeric: tabular-nums;
+  gap: 8px;
+  color: var(--oura-value);
+  /* Inter's proportional figures look tighter for single-number displays;
+   * "71" no longer reads as "7  1" because the "1" gets its natural narrow
+   * width instead of being padded to match the "4" slot. */
+  font-variant-numeric: proportional-nums;
   letter-spacing: 0;
+}
+
+.oura-daily-report[data-mode="expanded"] {
+  gap: 12px;
+}
+
+.oura-daily-report[data-mode="compact"] > .oura-region-divider,
+.oura-daily-report[data-mode="compact"] > .oura-sleep-architecture,
+.oura-daily-report[data-mode="compact"] > .oura-bottom-band {
+  display: none;
+}
+
+.oura-bottom-band {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 4px 18px;
+  padding: 0 4px;
+}
+
+.oura-daily-report-fallback {
+  padding: 6px 4px;
+  color: var(--oura-context);
+  font-size: 11px;
+}
+
+/* Inter looks best with restrained letter-spacing; uppercase kickers stay
+ * legible at 0.02em without shouting. Weight 500 (not 600) gives clear
+ * separation from the 700-weight values below.
+ */
+.oura-kicker {
+  display: inline-block;
+  color: var(--oura-kicker);
+  font-size: 9px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
 }
 
 .oura-summary-nav,
 .oura-summary-nav-surface {
-  border-radius: 4px;
+  border-radius: 5px;
 }
 
 .oura-summary-nav {
@@ -334,57 +384,457 @@
 .oura-summary-nav-surface:hover,
 .oura-summary-nav-surface:focus-visible {
   outline: none;
-  background: rgba(39, 120, 157, 0.055);
-  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.18);
+  background: rgba(39, 120, 157, 0.05);
+  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.14);
 }
 
-.oura-readiness-header {
-  display: grid;
-  grid-template-columns: minmax(120px, auto) minmax(120px, 1fr);
-  gap: 3px 8px;
-  align-items: center;
+/* Region divider — used once, between compact-row and expanded body */
+.oura-region-divider {
+  margin: 2px 0 0;
+  border: 0;
+  border-top: 1px solid rgba(17, 24, 39, 0.08);
 }
 
-.oura-readiness-header > div:first-child {
+/* Score strip — scores cluster left, sync status floats right.
+ * No tier left-bars, no internal seam.
+ */
+.oura-score-strip {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+
+.oura-score-strip-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.oura-score-strip-status {
+  color: var(--oura-kicker);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.oura-score-strip-item {
+  display: grid;
+  grid-auto-flow: row;
+  gap: 2px;
+  align-content: start;
+  padding: 0;
+  color: var(--oura-label);
+  min-width: 0;
+}
+
+.oura-score-strip-item em {
+  color: var(--oura-kicker);
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+
+.oura-score-strip-item strong {
+  color: var(--oura-value);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+.oura-score-strip-item small {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.oura-score-strip-optimal .oura-tile-value small,
+.oura-score-strip-optimal small,
+.oura-tier-optimal { color: var(--oura-green); }
+
+.oura-score-strip-good .oura-tile-value small,
+.oura-score-strip-good small,
+.oura-tier-good { color: var(--oura-blue); }
+
+.oura-score-strip-fair .oura-tile-value small,
+.oura-score-strip-fair small,
+.oura-tier-fair { color: var(--oura-amber); }
+
+.oura-score-strip-pay-attention .oura-tile-value small,
+.oura-score-strip-pay-attention small,
+.oura-tier-pay-attention { color: var(--oura-coral); }
+
+.oura-score-strip-pending .oura-tile-value small,
+.oura-score-strip-pending small,
+.oura-tier-pending { color: var(--oura-kicker); }
+
+/* Sleep snapshot — always visible. Disclosure trigger for the expanded
+ * detail. Two tiles (SLEPT window, ASLEEP duration) plus a trailing
+ * "Show stages ▾" affordance.
+ */
+.oura-sleep-snapshot {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  width: calc(100% + 12px);
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background-color 80ms ease;
+}
+
+.oura-sleep-snapshot:hover,
+.oura-sleep-snapshot:focus-visible {
+  outline: none;
+  background: rgba(39, 120, 157, 0.05);
+}
+
+.oura-sleep-snapshot:focus-visible {
+  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.25);
+}
+
+.oura-snapshot-disclosure {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--oura-context);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+  align-self: flex-end;
+  padding-bottom: 2px;
+}
+
+.oura-snapshot-disclosure em {
+  font-style: normal;
+}
+
+.oura-snapshot-disclosure i {
+  font-style: normal;
+  font-size: 8px;
+  color: var(--oura-kicker);
+  transform: translateY(-1px);
+}
+
+.oura-sleep-snapshot:hover .oura-snapshot-disclosure,
+.oura-sleep-snapshot:focus-visible .oura-snapshot-disclosure {
+  color: var(--oura-blue);
+}
+
+.oura-sleep-snapshot:hover .oura-snapshot-disclosure i,
+.oura-sleep-snapshot:focus-visible .oura-snapshot-disclosure i {
+  color: var(--oura-blue);
+}
+
+.oura-snapshot-window {
+  display: grid;
+  grid-auto-flow: row;
+  gap: 2px;
+  align-content: start;
+  min-width: 0;
+}
+
+.oura-snapshot-window-value {
+  color: var(--oura-value);
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1;
+}
+
+.oura-snapshot-arrow {
+  display: inline-block;
+  margin: 0 1px;
+  color: var(--oura-kicker);
+  font-size: 0.85em;
+  font-weight: 400;
+}
+
+.oura-snapshot-asleep {
+  display: grid;
+  grid-auto-flow: row;
+  gap: 2px;
+  align-content: start;
+}
+
+.oura-snapshot-asleep strong {
+  color: var(--oura-value);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+.oura-snapshot-asleep[data-empty="true"] strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--oura-context);
+}
+
+.oura-snapshot-empty {
+  color: var(--oura-context);
+  font-size: 10.5px;
+  font-weight: 400;
+  font-style: normal;
+  padding: 1px 0;
+}
+
+/* Sleep architecture — sub-card retains tint + stroke per design choice */
+.oura-sleep-architecture {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--oura-soft-stroke);
+  border-radius: 8px;
+  background: var(--oura-soft-bg);
+}
+
+.oura-architecture-subtitle {
+  color: var(--oura-context);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* Physiology footer inside the sleep sub-card.
+ * HRV/RHR are *measured during sleep* — they belong with sleep evidence,
+ * not as a peer of activity. Renders as a quiet row of stat tiles under
+ * the stage legend.
+ */
+.oura-architecture-physiology {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 22px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(39, 120, 157, 0.14);
+}
+
+/* Stat-tile pattern — small uppercase label STACKED ABOVE a numeric value.
+ * Used for HRV/RHR inside the sub-card and for Outlook/Activity tiles in
+ * the bottom band. Reads as subtle context, not as a separate field.
+ */
+.oura-stat-tile {
+  display: grid;
+  grid-auto-flow: row;
+  gap: 2px;
+  align-content: start;
+  min-width: 0;
+}
+
+.oura-tile-label {
+  color: var(--oura-kicker);
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+
+.oura-tile-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  line-height: 1.1;
+}
+
+.oura-tile-value strong {
+  color: var(--oura-value);
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1;
+}
+
+/* Unit sits BELOW the label in size — never bigger than the kicker.
+ * Same 9px scale as the label, distinguished by case (lowercase, not
+ * uppercase) and color (slightly stronger than the kicker).
+ */
+.oura-tile-unit {
+  color: var(--oura-context);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0;
+  margin-left: -2px;
+}
+
+.oura-tile-value small {
+  color: var(--oura-context);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.oura-sleep-chart {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  min-height: 48px;
+  padding-top: 16px;
+}
+
+.oura-empty-chart {
+  min-height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: rgba(63, 111, 143, 0.08);
+  color: var(--oura-context);
+  font-size: 10.5px;
+}
+
+/* Recovery physiology — single-row cluster, no per-cell column grid */
+.oura-recovery-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  padding: 2px 4px;
+}
+
+.oura-recovery-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+}
+
+.oura-recovery-stat {
+  display: inline-flex;
   align-items: baseline;
   gap: 6px;
 }
 
-.oura-kicker,
-.oura-row-label {
-  display: block;
-  color: #687586;
-  font-size: 8.5px;
-  font-weight: 620;
-  line-height: 1.2;
+.oura-recovery-stat em {
+  color: var(--oura-kicker);
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
 }
 
-.oura-readiness-header strong {
-  color: #152633;
+.oura-recovery-stat strong {
+  color: var(--oura-value);
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.oura-recovery-unit {
+  color: var(--oura-context);
+  font-size: 10.5px;
+  font-weight: 500;
+  margin-left: -2px;
+}
+
+.oura-recovery-stat small {
+  color: var(--oura-context);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.oura-recovery-stat.oura-metric-pending strong {
+  color: var(--oura-context);
+  font-weight: 500;
+}
+
+/* Outlook — Readiness verdict as a single inline row.
+ * Inline label (not section kicker), value at 16px, tier inline, delta/range
+ * meta inline. The row reads: "Outlook 83 Good ↑1 · range 68–84".
+ */
+.oura-outlook {
+  display: grid;
+  gap: 4px;
+  padding: 0 4px;
+}
+
+.oura-outlook-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.oura-outlook-label {
+  color: var(--oura-kicker);
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.oura-outlook-number {
+  color: var(--oura-value);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+.oura-outlook-tier {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.oura-outlook-range-meta {
+  color: var(--oura-context);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.oura-outlook-range {
+  display: grid;
+  gap: 3px;
+  max-width: 360px;
+}
+
+.oura-outlook-limiters {
+  display: grid;
+  grid-auto-flow: row;
+  gap: 2px;
+  color: var(--oura-label);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.oura-outlook-limiters em {
+  color: var(--oura-kicker);
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
   line-height: 1;
 }
 
-.oura-status-label {
-  color: #27789d;
-  font-size: 9px;
-  font-weight: 600;
-}
-
-.oura-readiness-context {
-  justify-self: end;
-  color: #687586;
-  font-size: 9px;
-}
-
+/* Score range bar — kept from previous design; tightened */
 .oura-score-range-wrap {
-  position: relative;
-  grid-column: 1 / -1;
   display: grid;
-  gap: 2px;
+  gap: 3px;
 }
 
 .oura-score-range {
@@ -405,7 +855,7 @@
 .oura-score-range-band {
   height: 4px;
   border-radius: 999px;
-  background: rgba(39, 120, 157, 0.35);
+  background: rgba(39, 120, 157, 0.32);
 }
 
 .oura-score-range-median {
@@ -415,253 +865,76 @@
 }
 
 .oura-score-range-marker {
-  width: 7px;
-  height: 7px;
-  margin-left: -3.5px;
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
   border: 2px solid #fff;
   border-radius: 50%;
   background: #27789d;
-  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.45);
+  box-shadow: 0 0 0 1px rgba(39, 120, 157, 0.42);
 }
 
 .oura-score-range-labels {
   display: flex;
   justify-content: space-between;
-  color: #748092;
-  font-size: 8.5px;
+  color: var(--oura-context);
+  font-size: 9px;
+  font-weight: 500;
   line-height: 1;
 }
 
-.oura-sleep-module {
-  display: grid;
-  gap: 3px;
-  margin: -1px;
-  padding: 4px 1px 1px;
-}
-
-.oura-module-header {
-  display: flex;
-  gap: 6px;
-  justify-content: space-between;
-  align-items: end;
-}
-
-.oura-module-header strong {
-  display: block;
-  color: #152633;
-  font-size: 14px;
-  font-weight: 720;
-  line-height: 1.05;
-}
-
-.oura-sleep-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 8px;
-  justify-content: flex-end;
-  color: #536273;
-  font-size: 9px;
-  font-weight: 500;
-  text-align: right;
-}
-
-.oura-sleep-score {
-  color: #3f6f8f;
-  font-weight: 650;
-}
-
-.oura-sleep-chart {
-  position: relative;
-  display: grid;
-  gap: 2px;
-  min-height: 48px;
-  padding-top: 16px;
-}
-
-.oura-empty-chart {
-  min-height: 26px;
-  display: grid;
-  place-items: center;
-  border-radius: 6px;
-  background: rgba(63, 111, 143, 0.07);
-  color: #748092;
-  font-size: 10px;
-}
-
-.oura-score-strip {
-  display: flex;
-  gap: 6px 10px;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 4px;
-  border-bottom: 1px solid rgba(17, 24, 39, 0.07);
-}
-
-.oura-score-strip-items {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  min-width: 0;
-}
-
-.oura-score-strip-item {
-  display: inline-flex;
-  gap: 4px;
-  align-items: baseline;
-  min-width: 74px;
-  padding: 1px 3px 2px;
-  border-left: 2px solid transparent;
-  color: #445365;
-}
-
-.oura-score-strip-item em {
-  color: #687586;
-  font-style: normal;
-  font-size: 8.5px;
-  font-weight: 620;
-  text-transform: uppercase;
-}
-
-.oura-score-strip-item strong {
-  color: #152633;
-  font-size: 13px;
-  font-weight: 680;
-  line-height: 1;
-}
-
-.oura-score-strip-item small {
-  color: #27789d;
-  font-size: 9px;
-  font-weight: 600;
-}
-
-.oura-score-strip-optimal,
-.oura-score-chip-optimal {
-  border-color: rgba(58, 143, 122, 0.26);
-}
-
-.oura-score-strip-optimal small {
-  color: var(--oura-green);
-}
-
-.oura-score-strip-good,
-.oura-score-chip-good {
-  border-color: rgba(39, 120, 157, 0.24);
-}
-
-.oura-score-strip-good small {
-  color: var(--oura-blue);
-}
-
-.oura-score-strip-fair,
-.oura-score-chip-fair {
-  border-color: rgba(183, 121, 31, 0.30);
-}
-
-.oura-score-strip-fair small {
-  color: var(--oura-amber);
-}
-
-.oura-score-strip-pay-attention,
-.oura-score-chip-pay-attention {
-  border-color: rgba(185, 91, 77, 0.30);
-}
-
-.oura-score-strip-pay-attention small {
-  color: var(--oura-coral);
-}
-
-.oura-score-strip-status {
-  color: #687586;
-  font-size: 9px;
-  font-weight: 500;
-  line-height: 1.1;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.oura-context-band {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
-  align-items: start;
-  padding-top: 4px;
-  border-top: 1px solid rgba(17, 24, 39, 0.07);
-}
-
-.oura-recovery-row,
-.oura-activity-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 8px;
-  align-items: center;
-  padding-top: 4px;
-  border-top: 1px solid rgba(17, 24, 39, 0.07);
-}
-
-.oura-context-band .oura-recovery-row,
-.oura-context-band .oura-activity-row {
-  min-width: 0;
-  padding-top: 0;
-  border-top: 0;
-}
-
-.oura-context-band .oura-row-label {
-  flex: 0 0 100%;
-}
-
-.oura-recovery-metric em {
-  color: #687586;
-  font-style: normal;
-  font-weight: 600;
-}
-
-.oura-recovery-metric {
-  display: inline-grid;
-  gap: 1px;
-  min-width: 56px;
-  padding: 1px 2px;
+/* Activity footer — uses the .oura-stat-tile grid pattern (label above
+ * value). The value row holds steps, kcal, progress bar, and percentage.
+ */
+.oura-activity-footer {
   text-align: left;
+  color: var(--oura-label);
 }
 
-.oura-recovery-metric strong,
-.oura-activity-row strong {
-  color: #24313d;
+.oura-activity-footer strong {
+  color: var(--oura-value);
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.oura-activity-kcal,
+.oura-activity-pct {
+  color: var(--oura-context);
   font-size: 10.5px;
-  font-weight: 660;
+  font-weight: 500;
 }
 
-.oura-recovery-metric small,
-.oura-activity-row small {
-  color: #687586;
-  font-size: 8.5px;
-}
-
-.oura-activity-row {
-  color: #536273;
-  width: 100%;
-  text-align: left;
-}
-
-.oura-activity-row > span:not(.oura-row-label) {
-  color: #c87a3d;
-  font-weight: 620;
+.oura-activity-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
 }
 
 .oura-activity-progress {
-  flex: 1 1 82px;
-  max-width: 132px;
-  height: 5px;
+  flex: 0 1 120px;
+  min-width: 60px;
+  max-width: 140px;
+  height: 3px;
   overflow: hidden;
   border-radius: 999px;
-  background: rgba(200, 122, 61, 0.15);
+  background: rgba(200, 122, 61, 0.16);
 }
 
 .oura-activity-progress span {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: rgba(200, 122, 61, 0.75);
+  background: rgba(200, 122, 61, 0.85);
+}
+
+/* Card footer — sync status only. Quiet single line. */
+.oura-card-footer {
+  padding: 0 2px;
+  color: var(--oura-context);
+  font-size: 10px;
+  font-weight: 500;
 }
 
 .oura-nav-highlight > .rm-block-main {
@@ -1380,23 +1653,18 @@
     margin-left: 8px;
   }
 
-  .oura-readiness-header {
-    grid-template-columns: 1fr;
-    align-items: start;
-  }
-
-  .oura-readiness-context {
-    justify-self: start;
-  }
-
-  .oura-module-header {
-    align-items: start;
+  .oura-sleep-snapshot {
+    align-items: flex-start;
     flex-direction: column;
+    gap: 6px;
   }
 
-  .oura-sleep-meta {
-    justify-content: flex-start;
-    text-align: left;
+  .oura-snapshot-asleep strong {
+    font-size: 20px;
+  }
+
+  .oura-outlook-range-meta {
+    margin-left: 0;
   }
 
   .oura-component-row {
@@ -1444,41 +1712,34 @@
 
 @container (max-width: 520px) {
   .oura-score-strip {
+    gap: 4px 14px;
+  }
+
+  .oura-sleep-snapshot {
     align-items: flex-start;
     flex-direction: column;
-  }
-
-  .oura-score-strip-status {
-    text-align: left;
-    white-space: normal;
-  }
-
-  .oura-context-band {
-    grid-template-columns: 1fr;
     gap: 4px;
   }
 
-  .oura-readiness-header {
-    grid-template-columns: 1fr;
-    align-items: start;
-  }
-
-  .oura-readiness-context {
-    justify-self: start;
-  }
-
-  .oura-module-header {
-    align-items: start;
-    flex-direction: column;
-  }
-
-  .oura-sleep-meta {
-    justify-content: flex-start;
-    text-align: left;
-  }
-
-  .oura-module-header strong {
+  .oura-snapshot-asleep strong {
     font-size: 13px;
+  }
+
+  .oura-outlook-range-meta {
+    margin-left: 0;
+  }
+
+  .oura-recovery-stats {
+    gap: 4px 12px;
+  }
+
+  .oura-bottom-band {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .oura-architecture-physiology {
+    gap: 8px 18px;
   }
 
   .oura-week-metric {
