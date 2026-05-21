@@ -7,6 +7,7 @@ import {
   buildSleepStageSvg,
   buildSparklineSvg,
   buildWeeklySurfaceMarkdown,
+  canonClassTag,
   computeBaselinesForWindow,
   computeRangesForWindow,
   dateFromISODate,
@@ -54,62 +55,66 @@ const DETAIL_SECTIONS_COLLAPSED_ON_CREATE = new Set([
   "Tags",
 ]);
 
+// Row tuples: [display label, source attribute key, canonical class (or null)].
+// When a canonical exists, the table cell becomes a plain `((canon-uid))` ref
+// (renders as the bare value). Without a canonical, fall back to the legacy
+// aliased ref to the attribute block.
 const DAILY_METRICS_TABLE_GROUPS = [
   {
     label: "Sleep",
     rows: [
-      ["Sleep score", "Sleep Score"],
-      ["Total sleep", "Total sleep"],
-      ["Time in bed", "Time in bed"],
-      ["Bedtime", "Bedtime"],
-      ["In bed at", "In bed at"],
-      ["Out of bed at", "Out of bed at"],
-      ["Deep sleep", "Deep sleep"],
-      ["REM sleep", "REM sleep"],
-      ["Light sleep", "Light sleep"],
-      ["Awake", "Awake"],
-      ["Efficiency", "Efficiency"],
-      ["Latency", "Latency"],
-      ["Avg breath", "Avg breath"],
+      ["Sleep score", "Sleep Score", "oura-canon-sleep-score"],
+      ["Total sleep", "Total sleep", "oura-canon-total-sleep"],
+      ["Time in bed", "Time in bed", "oura-canon-time-in-bed"],
+      ["Bedtime", "Bedtime", null],
+      ["In bed at", "In bed at", null],
+      ["Out of bed at", "Out of bed at", null],
+      ["Deep sleep", "Deep sleep", null],
+      ["REM sleep", "REM sleep", null],
+      ["Light sleep", "Light sleep", null],
+      ["Awake", "Awake", null],
+      ["Efficiency", "Efficiency", null],
+      ["Latency", "Latency", null],
+      ["Avg breath", "Avg breath", null],
     ],
   },
   {
     label: "Readiness",
     rows: [
-      ["Readiness score", "Readiness Score"],
-      ["HRV", "HRV"],
-      ["Resting HR", "Resting HR"],
-      ["Temperature deviation", "Temperature deviation"],
-      ["Temperature trend", "Temperature trend"],
+      ["Readiness score", "Readiness Score", "oura-canon-readiness-score"],
+      ["HRV", "HRV", "oura-canon-hrv"],
+      ["Resting HR", "Resting HR", "oura-canon-resting-hr"],
+      ["Temperature deviation", "Temperature deviation", null],
+      ["Temperature trend", "Temperature trend", null],
     ],
   },
   {
     label: "Activity",
     rows: [
-      ["Activity score", "Activity Score"],
-      ["Steps", "Steps"],
-      ["Distance", "Distance"],
-      ["Active calories", "Active calories"],
-      ["Target calories", "Target calories"],
-      ["Total calories", "Total calories"],
+      ["Activity score", "Activity Score", "oura-canon-activity-score"],
+      ["Steps", "Steps", "oura-canon-steps"],
+      ["Distance", "Distance", null],
+      ["Active calories", "Active calories", "oura-canon-active-calories"],
+      ["Target calories", "Target calories", null],
+      ["Total calories", "Total calories", null],
     ],
   },
   {
     label: "Vitals",
     rows: [
-      ["Avg HR", "Avg HR"],
-      ["SpO2 average", "SpO2 average"],
-      ["Day stress", "Day stress"],
-      ["High stress", "High stress"],
-      ["High recovery", "High recovery"],
+      ["Avg HR", "Avg HR", "oura-canon-avg-hr"],
+      ["SpO2 average", "SpO2 average", "oura-canon-spo2-average"],
+      ["Day stress", "Day stress", "oura-canon-day-stress"],
+      ["High stress", "High stress", null],
+      ["High recovery", "High recovery", null],
     ],
   },
   {
     label: "Health",
     rows: [
-      ["Resilience", "Resilience"],
-      ["Cardiovascular age", "Cardiovascular age"],
-      ["VO2 max", "VO2 max"],
+      ["Resilience", "Resilience", "oura-canon-resilience"],
+      ["Cardiovascular age", "Cardiovascular age", "oura-canon-cardiovascular-age"],
+      ["VO2 max", "VO2 max", "oura-canon-vo2-max"],
     ],
   },
 ];
@@ -578,6 +583,29 @@ function dayISOFromOuraDateMarker(text) {
   return clean.match(/^oura-date::?\s*(\d{4}-\d{2}-\d{2})$/i)?.[1] || null;
 }
 
+function resolveCanonicalUidMap(ouraPageUid, dayISO) {
+  const map = new Map();
+  const matches = findDayBlocksOnOuraPage(ouraPageUid, dayISO);
+  const root = matches[matches.length - 1];
+  if (root) {
+    const queue = [...(root.children || [])];
+    while (queue.length > 0) {
+      const node = queue.shift();
+      const tag = canonClassTag(node.text);
+      if (tag) map.set(tag, node.uid);
+      if (node.children?.length) queue.push(...node.children);
+    }
+  }
+  return {
+    get(canonKey) {
+      if (!map.has(canonKey)) map.set(canonKey, window.roamAlphaAPI.util.generateUID());
+      return map.get(canonKey);
+    },
+    has(canonKey) { return map.has(canonKey); },
+    snapshot() { return new Map(map); },
+  };
+}
+
 async function ensureOuraPage(title) {
   const cachedUid = runtime.extensionAPI?.settings?.get("ouraPageUid") || null;
   if (cachedUid) {
@@ -644,32 +672,32 @@ const WEEKLY_TABLE_METRIC_GROUPS = [
   {
     label: "Sleep",
     rows: [
-      ["Sleep", "Sleep Score"],
-      ["Total sleep", "Total sleep"],
-      ["Time in bed", "Time in bed"],
+      ["Sleep", "Sleep Score", "oura-canon-sleep-score"],
+      ["Total sleep", "Total sleep", "oura-canon-total-sleep"],
+      ["Time in bed", "Time in bed", "oura-canon-time-in-bed"],
     ],
   },
   {
     label: "Readiness",
     rows: [
-      ["Readiness", "Readiness Score"],
-      ["HRV", "HRV"],
-      ["RHR", "Resting HR"],
+      ["Readiness", "Readiness Score", "oura-canon-readiness-score"],
+      ["HRV", "HRV", "oura-canon-hrv"],
+      ["RHR", "Resting HR", "oura-canon-resting-hr"],
     ],
   },
   {
     label: "Activity",
     rows: [
-      ["Activity", "Activity Score"],
-      ["Steps", "Steps"],
+      ["Activity", "Activity Score", "oura-canon-activity-score"],
+      ["Steps", "Steps", "oura-canon-steps"],
     ],
   },
   {
     label: "Vitals",
     rows: [
-      ["Avg HR", "Avg HR"],
-      ["SpO2", "SpO2 average"],
-      ["Stress", "Day stress"],
+      ["Avg HR", "Avg HR", "oura-canon-avg-hr"],
+      ["SpO2", "SpO2 average", "oura-canon-spo2-average"],
+      ["Stress", "Day stress", "oura-canon-day-stress"],
     ],
   },
 ];
@@ -698,27 +726,24 @@ async function ensureWeeklyTable(weeklyUid, ouraPageUid, byDay) {
   const dates = Object.keys(byDay).sort().slice(-7);
   if (dates.length < 2) return;
   const dayIndex = indexDayBlocksOnOuraPage(ouraPageUid);
-  const metricUids = {};
+  const metricRefs = {};
   for (const dayISO of dates) {
     const roots = dayIndex.get(dayISO) || [];
     const root = roots[roots.length - 1];
     if (!root) continue;
     const nodes = flattenTree(getBasicTreeByParentUid(root.uid));
-    metricUids[dayISO] = {};
+    metricRefs[dayISO] = {};
     const weeklyRows = WEEKLY_TABLE_METRIC_GROUPS.flatMap((group) => group.rows);
-    for (const [, key] of weeklyRows) {
-      const node = nodes.find((n) => metricValueFromSource(n.text, key) != null);
-      if (node) {
-        const value = metricValueFromSource(node.text, key);
-        metricUids[dayISO][key] = { uid: node.uid, value: tableDisplayValue(key, value) };
-      }
+    for (const [, key, canonClass] of weeklyRows) {
+      const ref = findMetricRef(nodes, key, canonClass);
+      if (ref) metricRefs[dayISO][key] = ref;
     }
   }
 
   const dateLabels = dates.map((d) => formatWeeklyDateLabel(d));
   const lines = ["- Weekly metrics"];
   for (const group of WEEKLY_TABLE_METRIC_GROUPS) {
-    const rows = group.rows.filter(([, key]) => dates.some((dayISO) => metricUids[dayISO]?.[key]));
+    const rows = group.rows.filter(([, key]) => dates.some((dayISO) => metricRefs[dayISO]?.[key]));
     if (rows.length === 0) continue;
     lines.push(`  - ${group.label}`);
     lines.push("    - {{[[table]]}}");
@@ -732,8 +757,8 @@ async function ensureWeeklyTable(weeklyUid, ouraPageUid, byDay) {
       let rowPrefix = "      - " + label;
       lines.push(rowPrefix);
       for (const dayISO of dates) {
-        const entry = metricUids[dayISO]?.[key];
-        const cell = entry ? roamAlias(entry.value, entry.uid) : "—";
+        const entry = metricRefs[dayISO]?.[key];
+        const cell = entry ? cellForMetricRef(entry) : "—";
         rowPrefix = " ".repeat(rowPrefix.indexOf("-") + 4) + "- " + cell;
         lines.push(rowPrefix);
       }
@@ -789,12 +814,38 @@ function buildDayViewsMarkdown(dayRootUid) {
     lines.push("      - {{[[table]]}}");
     lines.push("        - Metric");
     lines.push("          - Value");
-    for (const [label, value, uid] of group.rows) {
-      lines.push(`        - ${label}`);
-      lines.push(`          - ${roamAlias(value, uid)}`);
+    for (const row of group.rows) {
+      lines.push(`        - ${row.label}`);
+      lines.push(`          - ${cellForMetricRef(row)}`);
     }
   }
   return lines.join("\n");
+}
+
+// Plain `((uid))` when the cell references a canonical (bare-value) block —
+// the ref renders as the bare value, no alias text needed. Aliased ref for
+// pre-canonical fallbacks where the source is the labeled attribute and we
+// want the display to show the value rather than `Sleep Score:: 88`.
+function cellForMetricRef(ref) {
+  if (ref.kind === "canonical") return `((${ref.uid}))`;
+  return roamAlias(ref.value, ref.uid);
+}
+
+function findMetricRef(nodes, attrKey, canonClass) {
+  if (canonClass) {
+    const canonNode = nodes.find((n) => canonClassTag(n.text) === canonClass);
+    if (canonNode) return { kind: "canonical", uid: canonNode.uid, value: null };
+  }
+  const attr = nodes.find((node) => metricValueFromSource(node.text, attrKey) != null);
+  if (!attr) return null;
+  const rawValue = metricValueFromSource(attr.text, attrKey);
+  // If the attribute already points at a canonical via block ref, unwrap to the
+  // canonical UID so the table cell becomes a plain ref. This covers the brief
+  // window during a reconciler pass where the attribute string is rewritten to
+  // `Sleep Score:: ((canon-uid))` and we want the table to use the canonical.
+  const refMatch = String(rawValue || "").match(/^\(\(([A-Za-z0-9_-]+)\)\)$/);
+  if (refMatch) return { kind: "canonical", uid: refMatch[1], value: null };
+  return { kind: "attribute", uid: attr.uid, value: tableDisplayValue(attrKey, rawValue) };
 }
 
 function dailyMetricTableGroups(dayRootUid) {
@@ -802,11 +853,10 @@ function dailyMetricTableGroups(dayRootUid) {
   const groups = [];
   for (const group of DAILY_METRICS_TABLE_GROUPS) {
     const rows = [];
-    for (const [label, key] of group.rows) {
-      const source = nodes.find((node) => metricValueFromSource(node.text, key) != null);
-      if (!source) continue;
-      const value = metricValueFromSource(source.text, key);
-      rows.push([label, tableDisplayValue(key, value), source.uid]);
+    for (const [label, key, canonClass] of group.rows) {
+      const ref = findMetricRef(nodes, key, canonClass);
+      if (!ref) continue;
+      rows.push({ label, key, ...ref });
     }
     if (rows.length > 0) {
       groups.push({ label: group.label, rows });
@@ -994,6 +1044,13 @@ function hasOuraDotClassTag(text) {
 }
 
 function findMatchingChild(desiredNode, existingChildren, used, dayISO) {
+  const desiredCanon = canonClassTag(desiredNode.text);
+  if (desiredCanon) {
+    const match = existingChildren.find((child) => (
+      !used.has(child.uid) && canonClassTag(child.text) === desiredCanon
+    ));
+    if (match) return match;
+  }
   const desiredKey = managedRootKey(desiredNode.text, dayISO) || stableLineKey(desiredNode.text);
   return existingChildren.find((child) => {
     if (used.has(child.uid)) return false;
@@ -1015,7 +1072,7 @@ function hasDotClassTag(text, tag) {
 }
 
 async function createNodeRecursive(parentUid, node, order = "last") {
-  const uid = window.roamAlphaAPI.util.generateUID();
+  const uid = node.uid || window.roamAlphaAPI.util.generateUID();
   const block = { string: node.text, uid };
   const open = defaultOpenStateForNewNode(node);
   if (typeof open === "boolean") block.open = open;
@@ -1269,10 +1326,12 @@ async function syncOura(extensionAPI, options = {}) {
     let failed = 0;
     for (const dayISO of dates) {
       try {
+        const uidMap = resolveCanonicalUidMap(ouraPageUid, dayISO);
         const md = buildDayMarkdown(dayISO, byDay[dayISO], {
           dateToPageTitle: window.roamAlphaAPI?.util?.dateToPageTitle,
           baselines: baselinesByDay[dayISO] || null,
           ranges: rangesByDay[dayISO] || null,
+          uidMap,
         });
         if (!md) continue;
         const dayBlockUid = await writeDayBlock(ouraPageUid, dayISO, md, dayIndex);

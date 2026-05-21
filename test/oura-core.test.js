@@ -10,6 +10,7 @@ import {
   buildSparklineSvg,
   buildSummarySection,
   buildWeeklySurfaceMarkdown,
+  canonClassTag,
   computeBaselinesForWindow,
   computeRangesForWindow,
   computeRollingBaseline,
@@ -219,6 +220,22 @@ test("buildSummarySection emits range, sleep-window, progress, and driver source
   assert.match(summary, /Sleep source #\.oura-summary-source #\.oura-source-hidden/);
 });
 
+test("sleep-window source row carries efficiency when the API reports it", () => {
+  const summary = buildSummarySection({
+    daily_sleep: { score: 76 },
+    daily_readiness: { score: 70 },
+    daily_activity: { score: 80 },
+    sleep: {
+      total_sleep_duration: 7 * 3600 + 56 * 60,
+      time_in_bed: 9 * 3600 + 7 * 60,
+      efficiency: 87.4,
+      bedtime_start: "2026-05-18T20:29:00-07:00",
+      bedtime_end: "2026-05-19T05:36:00-07:00",
+    },
+  });
+  assert.match(summary, /sleep-window:: .*,efficiency=87/);
+});
+
 test("detail sections expose truthful visualization anchors for temperature and oxygen", () => {
   const md = buildDayMarkdown("2026-05-13", {
     daily_readiness: { score: 80, temperature_deviation: 0.12, temperature_trend_deviation: -0.05 },
@@ -370,4 +387,93 @@ test("builds heartrate datetime query window with local offsets", () => {
   const params = dateRangeToOuraDateTimeParams("2026-05-13", "2026-05-14");
   assert.match(params.start_datetime, /^2026-05-13T00:00:00[+-]\d{2}:\d{2}$/);
   assert.match(params.end_datetime, /^2026-05-15T00:00:00[+-]\d{2}:\d{2}$/);
+});
+
+test("parseMarkdownTree strips and exposes <roam-uid=...> markers", () => {
+  const tree = parseMarkdownTree([
+    "- Sleep",
+    "  - Score",
+    `    - 88 #.oura-canon-sleep-score <roam-uid="canon-abc"/>`,
+    `    - Sleep Score:: ((canon-abc))`,
+  ].join("\n"));
+  const sleep = tree[0];
+  assert.equal(sleep.text, "Sleep");
+  assert.equal(sleep.uid, undefined);
+  const score = sleep.children[0];
+  const canon = score.children[0];
+  const attr = score.children[1];
+  assert.equal(canon.text, "88 #.oura-canon-sleep-score");
+  assert.equal(canon.uid, "canon-abc");
+  assert.equal(attr.text, "Sleep Score:: ((canon-abc))");
+  assert.equal(attr.uid, undefined);
+});
+
+test("canonClassTag extracts canonical identity from block text", () => {
+  assert.equal(canonClassTag("88 #.oura-canon-sleep-score"), "oura-canon-sleep-score");
+  assert.equal(canonClassTag("8h 35m #.oura-canon-total-sleep"), "oura-canon-total-sleep");
+  assert.equal(canonClassTag("Sleep Score:: 88 #.oura-score-optimal"), null);
+  assert.equal(canonClassTag("plain text"), null);
+});
+
+test("buildDayMarkdown with uidMap emits canonical + attribute pairs and ref-based rollups", () => {
+  // Stable counter-based generator so the snapshot is deterministic.
+  let counter = 0;
+  const map = new Map();
+  const uidMap = {
+    get(key) {
+      if (!map.has(key)) map.set(key, `u-${++counter}`);
+      return map.get(key);
+    },
+    has(key) { return map.has(key); },
+    snapshot() { return new Map(map); },
+  };
+  const byDay = buildOuraByDay({
+    dailySleep: [{ day: "2026-05-13", score: 88, contributors: {} }],
+    dailyReadiness: [{ day: "2026-05-13", score: 83, contributors: {} }],
+    dailyActivity: [{ day: "2026-05-13", score: 92, steps: 10408, active_calories: 542, contributors: {} }],
+    sleepDetail: [{
+      day: "2026-05-13",
+      type: "sleep",
+      total_sleep_duration: 8 * 3600 + 35 * 60,
+      time_in_bed: 9 * 3600 + 13 * 60,
+      bedtime_start: "2026-05-12T21:34:00-07:00",
+      bedtime_end: "2026-05-13T06:47:00-07:00",
+      average_hrv: 72,
+      lowest_heart_rate: 53,
+    }],
+  });
+  const md = buildDayMarkdown("2026-05-13", byDay["2026-05-13"], { uidMap });
+  // Canonical primitives carry the canon class + hidden source marker + uid marker.
+  assert.match(md, /^\s*-\s+88 #\.oura-canon-sleep-score #\.oura-source-hidden <roam-uid="u-\d+"\/>\s*$/m);
+  assert.match(md, /^\s*-\s+8h 35m #\.oura-canon-total-sleep #\.oura-source-hidden <roam-uid="u-\d+"\/>\s*$/m);
+  // Attribute refs the canonical via block-ref syntax (tier suffix on score attributes).
+  assert.match(md, /Sleep Score:: \(\(u-\d+\)\) #\.oura-score-optimal/);
+  assert.match(md, /Readiness Score:: \(\(u-\d+\)\) #\.oura-score-good/);
+  assert.match(md, /Total sleep:: \(\(u-\d+\)\)/);
+  // Section header rollup uses refs, not raw values.
+  assert.match(md, /Sleep · \(\(u-\d+\)\) · \(\(u-\d+\)\) · HRV \(\(u-\d+\)\) ms · RHR \(\(u-\d+\)\) bpm/);
+  // Daily summary `Scores:` / `Physiology:` rows use refs too.
+  assert.match(md, /Scores: Sleep \(\(u-\d+\)\) · Readiness \(\(u-\d+\)\) · Activity \(\(u-\d+\)\)/);
+  assert.match(md, /Physiology: HRV \(\(u-\d+\)\) ms · RHR \(\(u-\d+\)\) bpm · Steps \(\(u-\d+\)\)/);
+  // No legacy "Sleep Score:: 88" bare-value attribute should remain when uidMap is used.
+  assert.doesNotMatch(md, /Sleep Score:: 88(?!\)\))/);
+});
+
+test("buildDayMarkdown without uidMap keeps legacy Label:: value attributes", () => {
+  const byDay = buildOuraByDay({
+    dailySleep: [{ day: "2026-05-13", score: 88, contributors: {} }],
+    sleepDetail: [{
+      day: "2026-05-13",
+      type: "sleep",
+      total_sleep_duration: 8 * 3600 + 35 * 60,
+      bedtime_start: "2026-05-12T21:34:00-07:00",
+      bedtime_end: "2026-05-13T06:47:00-07:00",
+      average_hrv: 72,
+      lowest_heart_rate: 53,
+    }],
+  });
+  const md = buildDayMarkdown("2026-05-13", byDay["2026-05-13"]);
+  assert.match(md, /Sleep Score:: 88 #\.oura-score-optimal/);
+  assert.match(md, /Total sleep:: 8h 35m/);
+  assert.doesNotMatch(md, /#\.oura-canon-/);
 });

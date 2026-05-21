@@ -118,6 +118,46 @@ export function attrLine(label, value) {
   return `${label}:: ${value}`;
 }
 
+const PASSTHROUGH_UID_MAP = {
+  get() { return null; },
+  has() { return false; },
+  snapshot() { return new Map(); },
+};
+
+function uidFromMap(uidMap, canonKey) {
+  if (!uidMap || !canonKey) return null;
+  return uidMap.get(canonKey) || null;
+}
+
+// Emits a canonical primitive block (carrying `#.oura-canon-X` for stable identity)
+// + a labeled attribute block that block-refs the canonical. The attribute lets
+// `Sleep Score::` queries still aggregate; the canonical is the single place the
+// value lives, so rollups / table cells / summary rows can all ref it.
+//
+// Returns either two markdown lines indented under `indent` spaces, or null when
+// `value` is missing.
+function canonAndAttr(uidMap, canonKey, attrLabel, value, { indent = 0, attrSuffix = "" } = {}) {
+  if (value == null || value === "") return null;
+  const uid = uidFromMap(uidMap, canonKey);
+  if (!uid) {
+    // No uidMap (tests / fallback): emit the legacy `Label:: value` form. The
+    // reconciler still treats this as a managed line via `stableLineKey`.
+    return `${" ".repeat(indent)}- ${attrLabel}:: ${value}${attrSuffix}`;
+  }
+  const pad = " ".repeat(indent);
+  // Canonical primitive: bare value + stable identity class. Hidden from view
+  // via .oura-source-hidden so the user only sees the labeled attribute below;
+  // the canonical exists to be referenced by attributes, rollups, and tables.
+  const canonical = `${pad}- ${value} #.${canonKey} #.oura-source-hidden <roam-uid="${uid}"/>`;
+  const attribute = `${pad}- ${attrLabel}:: ((${uid}))${attrSuffix}`;
+  return `${canonical}\n${attribute}`;
+}
+
+function canonRef(uidMap, canonKey, fallback) {
+  const uid = uidFromMap(uidMap, canonKey);
+  return uid ? `((${uid}))` : fallback;
+}
+
 export function dateFromISODate(dayISO) {
   if (!dayISO) return null;
   const [year, month, day] = String(dayISO).split("-").map((n) => parseInt(n, 10));
@@ -695,6 +735,7 @@ function formatSleepWindowCompact(sleep) {
   if (!sleep) return null;
   const start = sleep.bedtime_start ? fmtTimeHM(sleep.bedtime_start) : null;
   const end = sleep.bedtime_end ? fmtTimeHM(sleep.bedtime_end) : null;
+  const efficiency = isFiniteNumber(sleep.efficiency) ? Math.round(sleep.efficiency) : null;
   const parts = [
     start ? `start=${start}` : null,
     end ? `end=${end}` : null,
@@ -702,6 +743,7 @@ function formatSleepWindowCompact(sleep) {
     sleep.time_in_bed != null ? `in_bed=${fmtSecondsAsDuration(sleep.time_in_bed)}` : null,
     sleep.total_sleep_duration != null ? `asleep_min=${Math.round(sleep.total_sleep_duration / 60)}` : null,
     sleep.time_in_bed != null ? `in_bed_min=${Math.round(sleep.time_in_bed / 60)}` : null,
+    efficiency != null ? `efficiency=${efficiency}` : null,
   ].filter(Boolean);
   return parts.length ? parts.join(",") : null;
 }
@@ -765,20 +807,24 @@ function scoreSummaryPart(label, score) {
   return isFiniteNumber(score) ? `${label} ${score}` : null;
 }
 
-export function buildSummarySection(data, { baselines = null, ranges = null } = {}) {
+export function buildSummarySection(data, { baselines = null, ranges = null, uidMap = PASSTHROUGH_UID_MAP } = {}) {
   if (!data) return null;
   const lines = ["- Daily summary #.oura-summary #.oura-viz-summary"];
+  const scoreSummaryRef = (label, canonKey, score) => {
+    if (!isFiniteNumber(score)) return null;
+    return `${label} ${canonRef(uidMap, canonKey, `${score}`)}`;
+  };
   const scoreParts = [
-    scoreSummaryPart("Sleep", data.daily_sleep?.score),
-    scoreSummaryPart("Readiness", data.daily_readiness?.score),
-    scoreSummaryPart("Activity", data.daily_activity?.score),
+    scoreSummaryRef("Sleep", "oura-canon-sleep-score", data.daily_sleep?.score),
+    scoreSummaryRef("Readiness", "oura-canon-readiness-score", data.daily_readiness?.score),
+    scoreSummaryRef("Activity", "oura-canon-activity-score", data.daily_activity?.score),
   ].filter(Boolean);
   if (scoreParts.length > 0) lines.push(`  - Scores: ${scoreParts.join(" · ")} ${SUMMARY_SOURCE_TAGS}`);
 
   const physiologyParts = [
-    data.sleep?.average_hrv != null ? `HRV ${fmtNumber(data.sleep.average_hrv)} ms` : null,
-    data.sleep?.lowest_heart_rate != null ? `RHR ${fmtNumber(data.sleep.lowest_heart_rate)} bpm` : null,
-    data.daily_activity?.steps != null ? `Steps ${fmtInteger(data.daily_activity.steps)}` : null,
+    data.sleep?.average_hrv != null ? `HRV ${canonRef(uidMap, "oura-canon-hrv", fmtNumber(data.sleep.average_hrv))} ms` : null,
+    data.sleep?.lowest_heart_rate != null ? `RHR ${canonRef(uidMap, "oura-canon-resting-hr", fmtNumber(data.sleep.lowest_heart_rate))} bpm` : null,
+    data.daily_activity?.steps != null ? `Steps ${canonRef(uidMap, "oura-canon-steps", fmtInteger(data.daily_activity.steps))}` : null,
   ].filter(Boolean);
   if (physiologyParts.length > 0) lines.push(`  - Physiology: ${physiologyParts.join(" · ")} ${SUMMARY_SOURCE_TAGS}`);
 
@@ -838,19 +884,28 @@ export function buildViewsSection() {
   return "- Views #.oura-section #.oura-views";
 }
 
-export function buildSleepSection(daily, sleep, secondarySleeps = []) {
+export function buildSleepSection(daily, sleep, secondarySleeps = [], { uidMap = PASSTHROUGH_UID_MAP } = {}) {
   if (!daily && !sleep && secondarySleeps.length === 0) return null;
+  const sleepScoreVal = daily?.score != null ? `${daily.score}` : null;
+  const totalSleepVal = sleep?.total_sleep_duration != null ? fmtSecondsAsDuration(sleep.total_sleep_duration) : null;
+  const timeInBedVal = sleep?.time_in_bed != null ? fmtSecondsAsDuration(sleep.time_in_bed) : null;
+  const hrvVal = sleep?.average_hrv != null ? fmtNumber(sleep.average_hrv) : null;
+  const rhrVal = sleep?.lowest_heart_rate != null ? `${sleep.lowest_heart_rate}` : null;
+
   const rollupParts = [
-    daily?.score != null ? `${daily.score}` : null,
-    sleep?.total_sleep_duration != null ? fmtSecondsAsDuration(sleep.total_sleep_duration) : null,
-    sleep?.average_hrv != null ? `HRV ${fmtNumber(sleep.average_hrv)} ms` : null,
-    sleep?.lowest_heart_rate != null ? `RHR ${sleep.lowest_heart_rate} bpm` : null,
+    sleepScoreVal != null ? canonRef(uidMap, "oura-canon-sleep-score", sleepScoreVal) : null,
+    totalSleepVal != null ? canonRef(uidMap, "oura-canon-total-sleep", totalSleepVal) : null,
+    hrvVal != null ? `HRV ${canonRef(uidMap, "oura-canon-hrv", hrvVal)} ms` : null,
+    rhrVal != null ? `RHR ${canonRef(uidMap, "oura-canon-resting-hr", rhrVal)} bpm` : null,
   ];
   const lines = [buildSectionTitle("Sleep", rollupParts, "#.oura-section #.oura-data-sleep #.oura-viz-sleep-section")];
 
   if (daily?.score != null) {
     lines.push("  - Score");
-    lines.push(`    - ${scoreLine("Sleep Score", daily.score)}`);
+    const tier = scoreTier(daily.score);
+    const tierSuffix = tier ? ` #.oura-score-${tier}` : "";
+    const pair = canonAndAttr(uidMap, "oura-canon-sleep-score", "Sleep Score", sleepScoreVal, { indent: 4, attrSuffix: tierSuffix });
+    if (pair) lines.push(pair);
   }
 
   if (sleep?.bedtime_start || sleep?.bedtime_end || sleep?.total_sleep_duration != null || sleep?.time_in_bed != null || sleep?.type) {
@@ -862,8 +917,8 @@ export function buildSleepSection(daily, sleep, secondarySleeps = []) {
   pushIf(lines, sleep?.bedtime_start ? `    - In bed at:: ${fmtTimeHM(sleep.bedtime_start)}` : null);
   pushIf(lines, sleep?.bedtime_end ? `    - Out of bed at:: ${fmtTimeHM(sleep.bedtime_end)}` : null);
   const dur = (s) => fmtSecondsAsDuration(s);
-  pushIf(lines, sleep?.total_sleep_duration != null ? `    - Total sleep:: ${dur(sleep.total_sleep_duration)}` : null);
-  pushIf(lines, sleep?.time_in_bed != null ? `    - Time in bed:: ${dur(sleep.time_in_bed)}` : null);
+  pushIf(lines, canonAndAttr(uidMap, "oura-canon-total-sleep", "Total sleep", totalSleepVal, { indent: 4 }));
+  pushIf(lines, canonAndAttr(uidMap, "oura-canon-time-in-bed", "Time in bed", timeInBedVal, { indent: 4 }));
   pushIf(lines, sleep?.type ? `    - Type:: ${titleCase(sleep.type)}` : null);
 
   const phaseString = phaseStringForSleep(sleep);
@@ -884,9 +939,11 @@ export function buildSleepSection(daily, sleep, secondarySleeps = []) {
 
   if (sleep?.average_heart_rate != null || sleep?.lowest_heart_rate != null || sleep?.average_hrv != null || sleep?.average_breath != null) {
     lines.push("  - Physiology");
-    pushIf(lines, sleep?.average_heart_rate != null ? `    - ${attrLine("Avg HR", fmtNumber(sleep.average_heart_rate))}` : null);
-    pushIf(lines, sleep?.lowest_heart_rate != null ? `    - ${attrLine("Resting HR", sleep.lowest_heart_rate)}` : null);
-    pushIf(lines, sleep?.average_hrv != null ? `    - ${attrLine("HRV", fmtNumber(sleep.average_hrv))}` : null);
+    // sleep.average_heart_rate is the overnight avg; Vitals owns the daytime
+    // avg under a different canonical to avoid collision.
+    pushIf(lines, sleep?.average_heart_rate != null ? `    - Avg HR:: ${fmtNumber(sleep.average_heart_rate)}` : null);
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-resting-hr", "Resting HR", rhrVal, { indent: 4 }));
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-hrv", "HRV", hrvVal, { indent: 4 }));
     pushIf(lines, sleep?.average_breath != null ? `    - Avg breath:: ${fmtNumber(sleep.average_breath)}/min` : null);
   }
 
@@ -938,17 +995,21 @@ export function buildSleepSection(daily, sleep, secondarySleeps = []) {
   return lines.join("\n");
 }
 
-export function buildReadinessSection(d) {
+export function buildReadinessSection(d, { uidMap = PASSTHROUGH_UID_MAP } = {}) {
   if (!d) return null;
+  const readinessScoreVal = d.score != null ? `${d.score}` : null;
   const rollupParts = [
-    d.score != null ? `${d.score}` : null,
+    readinessScoreVal != null ? canonRef(uidMap, "oura-canon-readiness-score", readinessScoreVal) : null,
     d.temperature_deviation != null ? `Temp ${fmtSignedDeg(d.temperature_deviation)}` : null,
     d.temperature_trend_deviation != null ? `Trend ${fmtSignedDeg(d.temperature_trend_deviation)}` : null,
   ];
   const lines = [buildSectionTitle("Readiness", rollupParts, "#.oura-section #.oura-data-readiness #.oura-viz-readiness-section")];
   if (d.score != null) {
     lines.push("  - Score");
-    lines.push(`    - ${scoreLine("Readiness Score", d.score)}`);
+    const tier = scoreTier(d.score);
+    const tierSuffix = tier ? ` #.oura-score-${tier}` : "";
+    const pair = canonAndAttr(uidMap, "oura-canon-readiness-score", "Readiness Score", readinessScoreVal, { indent: 4, attrSuffix: tierSuffix });
+    if (pair) lines.push(pair);
   }
   if (d.temperature_deviation != null || d.temperature_trend_deviation != null) {
     lines.push("  - Temperature #.oura-viz-temperature");
@@ -980,23 +1041,29 @@ export function buildReadinessSection(d) {
   return lines.join("\n");
 }
 
-export function buildActivitySection(d) {
+export function buildActivitySection(d, { uidMap = PASSTHROUGH_UID_MAP } = {}) {
   if (!d) return null;
+  const activityScoreVal = d.score != null ? `${d.score}` : null;
+  const stepsVal = d.steps != null ? `${d.steps}` : null;
+  const activeKcalVal = d.active_calories != null ? `${d.active_calories}` : null;
   const rollupParts = [
-    d.score != null ? `${d.score}` : null,
-    d.steps != null ? `${fmtInteger(d.steps)} steps` : null,
-    d.active_calories != null ? `${d.active_calories} kcal active` : null,
+    activityScoreVal != null ? canonRef(uidMap, "oura-canon-activity-score", activityScoreVal) : null,
+    d.steps != null ? `${canonRef(uidMap, "oura-canon-steps", fmtInteger(d.steps))} steps` : null,
+    d.active_calories != null ? `${canonRef(uidMap, "oura-canon-active-calories", activeKcalVal)} kcal active` : null,
   ];
   const lines = [buildSectionTitle("Activity", rollupParts, "#.oura-section #.oura-viz-activity-section")];
   if (d.score != null) {
     lines.push("  - Score");
-    lines.push(`    - ${scoreLine("Activity Score", d.score)}`);
+    const tier = scoreTier(d.score);
+    const tierSuffix = tier ? ` #.oura-score-${tier}` : "";
+    const pair = canonAndAttr(uidMap, "oura-canon-activity-score", "Activity Score", activityScoreVal, { indent: 4, attrSuffix: tierSuffix });
+    if (pair) lines.push(pair);
   }
   if (d.steps != null || d.equivalent_walking_distance != null || d.active_calories != null || d.total_calories != null || d.target_calories != null) {
     lines.push("  - Movement");
-    pushIf(lines, d.steps != null ? `    - ${attrLine("Steps", d.steps)}` : null);
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-steps", "Steps", stepsVal, { indent: 4 }));
     pushIf(lines, d.equivalent_walking_distance != null ? `    - Distance:: ${fmtKm(d.equivalent_walking_distance)}` : null);
-    pushIf(lines, d.active_calories != null ? `    - Active calories:: ${d.active_calories} kcal` : null);
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-active-calories", "Active calories", activeKcalVal != null ? `${activeKcalVal} kcal` : null, { indent: 4 }));
     pushIf(lines, d.total_calories != null ? `    - Total calories:: ${d.total_calories} kcal` : null);
     pushIf(lines, d.target_calories != null ? `    - Target calories:: ${d.target_calories} kcal` : null);
   }
@@ -1032,46 +1099,55 @@ export function buildActivitySection(d) {
   return lines.join("\n");
 }
 
-export function buildVitalsSection(data) {
+export function buildVitalsSection(data, { uidMap = PASSTHROUGH_UID_MAP } = {}) {
+  const avgHrVal = data.heartrate_summary ? `${fmtNumber(data.heartrate_summary.avg)}` : null;
+  const spo2Val = data.daily_spo2?.spo2_percentage?.average != null
+    ? `${fmtNumber(data.daily_spo2.spo2_percentage.average)}%`
+    : null;
+  const dayStressVal = data.daily_stress?.day_summary ? titleCase(data.daily_stress.day_summary) : null;
   const rollupParts = [
-    data.heartrate_summary ? `${fmtNumber(data.heartrate_summary.avg)} bpm avg` : null,
-    data.daily_spo2?.spo2_percentage?.average != null ? `SpO2 ${fmtNumber(data.daily_spo2.spo2_percentage.average)}%` : null,
-    data.daily_stress?.day_summary ? `Day stress ${titleCase(data.daily_stress.day_summary)}` : null,
+    avgHrVal ? `${canonRef(uidMap, "oura-canon-avg-hr", avgHrVal)} bpm avg` : null,
+    spo2Val ? `SpO2 ${canonRef(uidMap, "oura-canon-spo2-average", spo2Val)}` : null,
+    dayStressVal ? `Day stress ${canonRef(uidMap, "oura-canon-day-stress", dayStressVal)}` : null,
   ];
   const lines = [buildSectionTitle("Vitals", rollupParts, "#.oura-section #.oura-data-vitals #.oura-viz-vitals-section")];
   if (data.heartrate_summary) {
     lines.push("  - Daytime heart rate #.oura-viz-heart-rate");
     lines.push(`    - ${summaryLine("Heart rate", data.heartrate_summary, "bpm")}`);
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-avg-hr", "Avg HR", avgHrVal != null ? `${avgHrVal} bpm` : null, { indent: 4 }));
     const hrSeries = formatNumericSeries(data.heartrate_series || []);
     pushIf(lines, hrSeries ? `    - heart-rate-series:: ${hrSeries} ${HIDDEN_SOURCE_TAGS}` : null);
   }
   const spo2 = data.daily_spo2;
   if (spo2) {
     lines.push("  - Oxygen #.oura-viz-oxygen");
-    pushIf(lines, spo2.spo2_percentage?.average != null ? `    - SpO2 average:: ${fmtNumber(spo2.spo2_percentage.average)}%` : null);
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-spo2-average", "SpO2 average", spo2Val, { indent: 4 }));
     pushIf(lines, spo2.breathing_disturbance_index != null ? `    - Breathing disturbance index:: ${spo2.breathing_disturbance_index}` : null);
   }
   const stress = data.daily_stress;
   if (stress) {
     lines.push("  - Stress #.oura-viz-stress");
-    pushIf(lines, stress.day_summary ? `    - Day stress:: ${titleCase(stress.day_summary)}` : null);
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-day-stress", "Day stress", dayStressVal, { indent: 4 }));
     pushIf(lines, stress.stress_high != null ? `    - High stress:: ${fmtSecondsAsDuration(stress.stress_high)}` : null);
     pushIf(lines, stress.recovery_high != null ? `    - High recovery:: ${fmtSecondsAsDuration(stress.recovery_high)}` : null);
   }
   return lines.length > 1 ? lines.join("\n") : null;
 }
 
-export function buildMyHealthSection(data) {
+export function buildMyHealthSection(data, { uidMap = PASSTHROUGH_UID_MAP } = {}) {
+  const resilienceVal = data.daily_resilience?.level ? titleCase(data.daily_resilience.level) : null;
+  const cardioAgeVal = data.daily_cardiovascular_age?.vascular_age != null ? `${data.daily_cardiovascular_age.vascular_age}` : null;
+  const vo2Val = data.vo2_max?.vo2_max != null ? `${data.vo2_max.vo2_max}` : null;
   const rollupParts = [
-    data.daily_resilience?.level ? `Resilience ${titleCase(data.daily_resilience.level)}` : null,
-    data.daily_cardiovascular_age?.vascular_age != null ? `Cardio age ${data.daily_cardiovascular_age.vascular_age}` : null,
-    data.vo2_max?.vo2_max != null ? `VO2 max ${data.vo2_max.vo2_max}` : null,
+    resilienceVal ? `Resilience ${canonRef(uidMap, "oura-canon-resilience", resilienceVal)}` : null,
+    cardioAgeVal ? `Cardio age ${canonRef(uidMap, "oura-canon-cardiovascular-age", cardioAgeVal)}` : null,
+    vo2Val ? `VO2 max ${canonRef(uidMap, "oura-canon-vo2-max", vo2Val)}` : null,
   ];
   const lines = [buildSectionTitle("My Health", rollupParts, "#.oura-section #.oura-data-my-health #.oura-viz-my-health")];
   const resilience = data.daily_resilience;
   if (resilience) {
     lines.push("  - Resilience");
-    pushIf(lines, resilience.level ? `    - Resilience:: ${titleCase(resilience.level)}` : null);
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-resilience", "Resilience", resilienceVal, { indent: 4 }));
     const c = resilience.contributors;
     if (c) {
       lines.push("    - Resilience contributors");
@@ -1082,8 +1158,8 @@ export function buildMyHealthSection(data) {
   }
   if (data.daily_cardiovascular_age?.vascular_age != null || data.vo2_max?.vo2_max != null) {
     lines.push("  - Cardio fitness");
-    pushIf(lines, data.daily_cardiovascular_age?.vascular_age != null ? `    - Cardiovascular age:: ${data.daily_cardiovascular_age.vascular_age}` : null);
-    pushIf(lines, data.vo2_max?.vo2_max != null ? `    - VO2 max:: ${data.vo2_max.vo2_max}` : null);
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-cardiovascular-age", "Cardiovascular age", cardioAgeVal, { indent: 4 }));
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-vo2-max", "VO2 max", vo2Val, { indent: 4 }));
   }
   return lines.length > 1 ? lines.join("\n") : null;
 }
@@ -1122,15 +1198,15 @@ export function buildTagsSection(tags) {
   return lines.join("\n");
 }
 
-export function buildDayMarkdown(dayISO, data, { dateToPageTitle, baselines = null, ranges = null } = {}) {
+export function buildDayMarkdown(dayISO, data, { dateToPageTitle, baselines = null, ranges = null, uidMap = PASSTHROUGH_UID_MAP } = {}) {
   const sections = [
-    buildSummarySection(data, { baselines, ranges }),
+    buildSummarySection(data, { baselines, ranges, uidMap }),
     buildViewsSection(data),
-    buildSleepSection(data.daily_sleep, data.sleep, data.secondary_sleeps || []),
-    buildReadinessSection(data.daily_readiness),
-    buildActivitySection(data.daily_activity),
-    buildVitalsSection(data),
-    buildMyHealthSection(data),
+    buildSleepSection(data.daily_sleep, data.sleep, data.secondary_sleeps || [], { uidMap }),
+    buildReadinessSection(data.daily_readiness, { uidMap }),
+    buildActivitySection(data.daily_activity, { uidMap }),
+    buildVitalsSection(data, { uidMap }),
+    buildMyHealthSection(data, { uidMap }),
     buildWorkoutsSection(data.workouts),
     buildTagsSection(data.tags),
   ].filter(Boolean);
@@ -1141,6 +1217,8 @@ export function buildDayMarkdown(dayISO, data, { dateToPageTitle, baselines = nu
   return `${head}\n${indented}`;
 }
 
+const ROAM_UID_MARKER = /\s*<roam-uid="([A-Za-z0-9_-]+)"\/>\s*$/;
+
 export function parseMarkdownTree(md) {
   const lines = md.split("\n").filter((l) => l.trim().length > 0);
   const root = { children: [], indent: -2 };
@@ -1149,12 +1227,24 @@ export function parseMarkdownTree(md) {
     const m = rawLine.match(/^( *)-\s+(.*)$/);
     if (!m) continue;
     const indent = m[1].length;
-    const node = { text: m[2], children: [], indent };
+    let text = m[2];
+    let uid = null;
+    const uidMatch = text.match(ROAM_UID_MARKER);
+    if (uidMatch) {
+      uid = uidMatch[1];
+      text = text.slice(0, uidMatch.index).trimEnd();
+    }
+    const node = { text, children: [], indent };
+    if (uid) node.uid = uid;
     while (stack.length > 1 && indent <= stack[stack.length - 1].indent) stack.pop();
     stack[stack.length - 1].children.push(node);
     stack.push(node);
   }
   return root.children;
+}
+
+export function canonClassTag(text) {
+  return String(text || "").match(/#\.(oura-canon-[A-Za-z0-9-]+)/)?.[1] || null;
 }
 
 export function managedRootKey(text, dayISO) {
