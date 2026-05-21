@@ -1067,7 +1067,7 @@ export function buildMyHealthSection(data) {
     data.daily_cardiovascular_age?.vascular_age != null ? `Cardio age ${data.daily_cardiovascular_age.vascular_age}` : null,
     data.vo2_max?.vo2_max != null ? `VO2 max ${data.vo2_max.vo2_max}` : null,
   ];
-  const lines = [buildSectionTitle("My Health", rollupParts, "#.oura-section #.oura-data-my-health")];
+  const lines = [buildSectionTitle("My Health", rollupParts, "#.oura-section #.oura-data-my-health #.oura-viz-my-health")];
   const resilience = data.daily_resilience;
   if (resilience) {
     lines.push("  - Resilience");

@@ -123,20 +123,30 @@
  * values remain editable/queryable Roam blocks underneath each section.
  */
 .oura-component {
+  --oura-text: #24313d;
+  --oura-muted: #687586;
+  --oura-soft: rgba(17, 24, 39, 0.07);
+  --oura-blue: #27789d;
+  --oura-green: #3a8f7a;
+  --oura-amber: #b7791f;
+  --oura-coral: #b95b4d;
+  --oura-purple: #7e67c5;
+  --oura-orange: #c87a3d;
   box-sizing: border-box;
-  max-width: min(680px, 100%);
+  max-width: min(680px, calc(100% - 32px));
   margin: 3px 0 3px 28px;
   padding: 5px 7px;
   border: 1px solid rgba(17, 24, 39, 0.08);
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.72);
-  color: #24313d;
+  color: var(--oura-text);
   font-size: 10.5px;
   line-height: 1.28;
 }
 
 .rm-embed-container .oura-component,
 .rm-embed-inner-block-hide .oura-component {
+  max-width: min(680px, calc(100% - 48px));
   margin-left: 40px;
 }
 
@@ -212,6 +222,8 @@
 }
 
 .oura-chart-labels span:last-child {
+  color: #445365;
+  font-weight: 650;
   text-align: right;
 }
 
@@ -257,14 +269,14 @@
 }
 
 .oura-component-summary {
-  max-width: min(680px, 100%);
-  padding: 5px 7px;
+  max-width: min(680px, calc(100% - 32px));
+  padding: 5px 8px 6px;
   container-type: inline-size;
 }
 
 .oura-daily-report {
   display: grid;
-  gap: 4px;
+  gap: 5px;
   color: #25313d;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
@@ -318,7 +330,7 @@
   display: block;
   color: #687586;
   font-size: 8.5px;
-  font-weight: 600;
+  font-weight: 620;
   line-height: 1.2;
   text-transform: uppercase;
 }
@@ -396,9 +408,9 @@
 
 .oura-sleep-module {
   display: grid;
-  gap: 4px;
+  gap: 3px;
   margin: -1px;
-  padding: 3px 1px 1px;
+  padding: 4px 1px 1px;
 }
 
 .oura-module-header {
@@ -412,7 +424,7 @@
   display: block;
   color: #152633;
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 720;
   line-height: 1.05;
 }
 
@@ -423,6 +435,7 @@
   justify-content: flex-end;
   color: #536273;
   font-size: 9px;
+  font-weight: 500;
   text-align: right;
 }
 
@@ -435,7 +448,7 @@
   position: relative;
   display: grid;
   gap: 2px;
-  min-height: 46px;
+  min-height: 48px;
   padding-top: 16px;
 }
 
@@ -451,19 +464,27 @@
 
 .oura-score-strip {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px 12px;
+  gap: 6px 10px;
   align-items: center;
+  justify-content: space-between;
   padding-bottom: 4px;
   border-bottom: 1px solid rgba(17, 24, 39, 0.07);
+}
+
+.oura-score-strip-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
 }
 
 .oura-score-strip-item {
   display: inline-flex;
   gap: 4px;
   align-items: baseline;
-  min-width: 88px;
-  padding: 1px 2px;
+  min-width: 74px;
+  padding: 1px 3px 2px;
+  border-left: 2px solid transparent;
   color: #445365;
 }
 
@@ -471,14 +492,14 @@
   color: #687586;
   font-style: normal;
   font-size: 8.5px;
-  font-weight: 600;
+  font-weight: 620;
   text-transform: uppercase;
 }
 
 .oura-score-strip-item strong {
   color: #152633;
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 680;
   line-height: 1;
 }
 
@@ -488,16 +509,48 @@
   font-weight: 600;
 }
 
-.oura-score-strip-range {
-  flex: 1 1 180px;
-  min-width: 180px;
+.oura-score-strip-optimal,
+.oura-score-chip-optimal {
+  border-color: rgba(58, 143, 122, 0.26);
+}
+
+.oura-score-strip-optimal small {
+  color: var(--oura-green);
+}
+
+.oura-score-strip-good,
+.oura-score-chip-good {
+  border-color: rgba(39, 120, 157, 0.24);
+}
+
+.oura-score-strip-good small {
+  color: var(--oura-blue);
+}
+
+.oura-score-strip-fair,
+.oura-score-chip-fair {
+  border-color: rgba(183, 121, 31, 0.30);
+}
+
+.oura-score-strip-fair small {
+  color: var(--oura-amber);
+}
+
+.oura-score-strip-pay-attention,
+.oura-score-chip-pay-attention {
+  border-color: rgba(185, 91, 77, 0.30);
+}
+
+.oura-score-strip-pay-attention small {
+  color: var(--oura-coral);
 }
 
 .oura-score-strip-status {
-  margin-left: auto;
   color: #687586;
   font-size: 9px;
+  font-weight: 500;
   line-height: 1.1;
+  text-align: right;
   white-space: nowrap;
 }
 
@@ -549,7 +602,7 @@
 .oura-activity-row strong {
   color: #24313d;
   font-size: 10.5px;
-  font-weight: 650;
+  font-weight: 660;
 }
 
 .oura-recovery-metric small,
@@ -566,7 +619,7 @@
 
 .oura-activity-row > span:not(.oura-row-label) {
   color: #c87a3d;
-  font-weight: 600;
+  font-weight: 620;
 }
 
 .oura-activity-progress {
@@ -596,6 +649,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.oura-section-card .oura-component-row {
+  grid-template-columns: 74px minmax(150px, 1fr) 88px;
+}
+
 .oura-section-card-head {
   display: flex;
   justify-content: space-between;
@@ -606,7 +663,7 @@
 .oura-section-title {
   color: #1f2933;
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 660;
   text-transform: uppercase;
 }
 
@@ -618,8 +675,8 @@
 
 .oura-section-score strong {
   color: #152633;
-  font-size: 16px;
-  font-weight: 700;
+  font-size: 15px;
+  font-weight: 720;
   line-height: 1;
 }
 
@@ -658,7 +715,7 @@
 .oura-section-stats strong {
   color: #24313d;
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 660;
 }
 
 .oura-section-stats-secondary {
@@ -707,7 +764,7 @@
 
 .oura-section-drivers b {
   border-radius: inherit;
-  background: #27789d;
+  background: linear-gradient(90deg, rgba(185, 91, 77, 0.78), rgba(183, 121, 31, 0.74), rgba(39, 120, 157, 0.72));
 }
 
 .oura-section-drivers em {
@@ -795,25 +852,10 @@
   font-weight: 650;
 }
 
-.oura-score-chip-optimal {
-  border-color: rgba(47, 118, 136, 0.16);
-  background: rgba(255, 255, 255, 0.68);
-}
-
-.oura-score-chip-good {
-  border-color: rgba(47, 118, 136, 0.16);
-  background: rgba(255, 255, 255, 0.68);
-}
-
-.oura-score-chip-fair {
-  border-color: rgba(47, 118, 136, 0.16);
-  background: rgba(255, 255, 255, 0.68);
-}
-
-.oura-score-chip-pay-attention {
-  border-color: rgba(47, 118, 136, 0.16);
-  background: rgba(255, 255, 255, 0.68);
-}
+.oura-score-chip-optimal { background: rgba(58, 143, 122, 0.035); }
+.oura-score-chip-good { background: rgba(39, 120, 157, 0.035); }
+.oura-score-chip-fair { background: rgba(183, 121, 31, 0.045); }
+.oura-score-chip-pay-attention { background: rgba(185, 91, 77, 0.045); }
 
 .oura-contrib-list {
   display: grid;
@@ -864,6 +906,23 @@
   font-weight: 600;
 }
 
+.oura-health-panel {
+  display: grid;
+  gap: 8px;
+}
+
+.oura-health-contributors {
+  display: grid;
+  gap: 5px;
+}
+
+.oura-health-contributors-title {
+  color: #687586;
+  font-size: 9.5px;
+  font-weight: 620;
+  text-transform: uppercase;
+}
+
 .oura-week-report {
   display: grid;
   gap: 12px;
@@ -877,7 +936,39 @@
 .oura-week-title {
   color: #1f2933;
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 660;
+}
+
+.oura-week-subtitle {
+  margin-top: 2px;
+  color: #687586;
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.oura-week-sleep-scale {
+  position: relative;
+  height: 10px;
+  margin: -1px calc(92px + 8px) -2px calc(44px + 8px);
+  color: #7b8794;
+  font-size: 8.5px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.oura-week-sleep-scale span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.oura-week-scale-start {
+  transform: translateX(0) !important;
+}
+
+.oura-week-scale-end {
+  transform: translateX(-100%) !important;
 }
 
 .oura-week-sleep-row,
@@ -920,6 +1011,7 @@
 .oura-week-metric strong {
   color: #24313d;
   font-size: 12px;
+  font-weight: 680;
 }
 
 .oura-week-chip-row,
@@ -1078,6 +1170,16 @@
 }
 
 @container (max-width: 520px) {
+  .oura-score-strip {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .oura-score-strip-status {
+    text-align: left;
+    white-space: normal;
+  }
+
   .oura-context-band {
     grid-template-columns: 1fr;
     gap: 4px;
@@ -1110,6 +1212,10 @@
   .oura-week-metric {
     grid-template-columns: 1fr;
     gap: 4px;
+  }
+
+  .oura-week-sleep-scale {
+    display: none;
   }
 
   .oura-week-sleep-row em,
@@ -1223,6 +1329,42 @@
   background: rgba(63, 111, 143, 0.68);
 }
 
+.oura-stage-derived-markers {
+  position: absolute;
+  inset: 16px 0 auto 0;
+  height: 32px;
+  pointer-events: none;
+}
+
+.oura-stage-derived-marker {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 1px;
+  transform: translateX(-0.5px);
+  background: rgba(21, 38, 51, 0.24);
+  pointer-events: auto;
+}
+
+.oura-stage-derived-marker::after {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.oura-stage-derived-marker-sleep {
+  color: #3f6f8f;
+}
+
+.oura-stage-derived-marker-wake {
+  color: #9ca3af;
+}
+
 .oura-stage-totals {
   display: flex;
   flex-wrap: wrap;
@@ -1230,6 +1372,7 @@
   margin-top: 3px;
   color: #4b5563;
   font-size: 10px;
+  font-weight: 500;
 }
 
 .oura-stage-totals span {
