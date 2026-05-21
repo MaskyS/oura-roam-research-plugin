@@ -702,6 +702,44 @@ const WEEKLY_TABLE_METRIC_GROUPS = [
   },
 ];
 
+// Roam Daily Notes convention is newest-first, so make [[Oura Ring]] read
+// the same way: "This week" pinned at top, then day roots descending by
+// `oura-date::`. Uses Roam's bulk reorder primitive
+// (`data.block.reorderBlocks`) — one mutation regardless of how many
+// children moved. Idempotent: skips the write when the existing order
+// already matches.
+async function reorderOuraPageLatestFirst(ouraPageUid) {
+  const reorder = window.roamAlphaAPI?.data?.block?.reorderBlocks;
+  if (typeof reorder !== "function") return;
+  const children = getBasicTreeByParentUid(ouraPageUid);
+  if (children.length < 2) return;
+  let thisWeek = null;
+  const dayRoots = [];
+  const others = [];
+  for (const child of children) {
+    if (stripDotClassTags(child.text || "") === "This week") {
+      thisWeek = child;
+      continue;
+    }
+    const dayISO = child.children?.map((c) => dayISOFromOuraDateMarker(c.text)).find(Boolean);
+    if (dayISO) dayRoots.push({ uid: child.uid, dayISO });
+    else others.push(child);
+  }
+  dayRoots.sort((a, b) => b.dayISO.localeCompare(a.dayISO));
+  const desired = [
+    ...(thisWeek ? [thisWeek.uid] : []),
+    ...dayRoots.map((d) => d.uid),
+    ...others.map((o) => o.uid),
+  ];
+  const current = children.map((c) => c.uid);
+  if (desired.length !== current.length) return;
+  if (desired.every((uid, i) => uid === current[i])) return;
+  await mutateRoam(() => reorder({
+    location: { "parent-uid": ouraPageUid },
+    blocks: desired,
+  }));
+}
+
 async function ensureWeeklySurface(ouraPageUid, byDay, baselinesByDay) {
   const md = buildWeeklySurfaceMarkdown(byDay, baselinesByDay, { days: 7 });
   if (!md) return;
@@ -1349,6 +1387,11 @@ async function syncOura(extensionAPI, options = {}) {
       await ensureWeeklySurface(ouraPageUid, byDay, baselinesByDay);
     } catch (e) {
       warn("weekly surface write failed", e);
+    }
+    try {
+      await reorderOuraPageLatestFirst(ouraPageUid);
+    } catch (e) {
+      warn("page reorder failed", e);
     }
     const now = new Date();
     runtime.lastSyncAt = now;
