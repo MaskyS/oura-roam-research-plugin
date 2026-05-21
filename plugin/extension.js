@@ -1046,12 +1046,16 @@ function buildReadinessSection(d, { uidMap = PASSTHROUGH_UID_MAP } = {}) {
 function buildActivitySection(d, { uidMap = PASSTHROUGH_UID_MAP } = {}) {
   if (!d) return null;
   const activityScoreVal = d.score != null ? `${d.score}` : null;
-  const stepsVal = d.steps != null ? `${d.steps}` : null;
-  const activeKcalVal = d.active_calories != null ? `${d.active_calories}` : null;
+  // Canonicals carry the full display value (units included where natural) so
+  // every ref — section rollup, daily/weekly table cell, attribute — renders
+  // the same formatted string. Templates that surround the ref must NOT also
+  // append the same unit or the rendered text reads "542 kcal kcal active".
+  const stepsVal = d.steps != null ? fmtInteger(d.steps) : null;        // "10,408"
+  const activeKcalVal = d.active_calories != null ? `${d.active_calories} kcal` : null; // "542 kcal"
   const rollupParts = [
     activityScoreVal != null ? canonRef(uidMap, "oura-canon-activity-score", activityScoreVal) : null,
-    d.steps != null ? `${canonRef(uidMap, "oura-canon-steps", fmtInteger(d.steps))} steps` : null,
-    d.active_calories != null ? `${canonRef(uidMap, "oura-canon-active-calories", activeKcalVal)} kcal active` : null,
+    d.steps != null ? `${canonRef(uidMap, "oura-canon-steps", stepsVal)} steps` : null,
+    d.active_calories != null ? `${canonRef(uidMap, "oura-canon-active-calories", activeKcalVal)} active` : null,
   ];
   const lines = [buildSectionTitle("Activity", rollupParts, "#.oura-section #.oura-viz-activity-section")];
   if (d.score != null) {
@@ -1065,7 +1069,7 @@ function buildActivitySection(d, { uidMap = PASSTHROUGH_UID_MAP } = {}) {
     lines.push("  - Movement");
     pushIf(lines, canonAndAttr(uidMap, "oura-canon-steps", "Steps", stepsVal, { indent: 4 }));
     pushIf(lines, d.equivalent_walking_distance != null ? `    - Distance:: ${fmtKm(d.equivalent_walking_distance)}` : null);
-    pushIf(lines, canonAndAttr(uidMap, "oura-canon-active-calories", "Active calories", activeKcalVal != null ? `${activeKcalVal} kcal` : null, { indent: 4 }));
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-active-calories", "Active calories", activeKcalVal, { indent: 4 }));
     pushIf(lines, d.total_calories != null ? `    - Total calories:: ${d.total_calories} kcal` : null);
     pushIf(lines, d.target_calories != null ? `    - Target calories:: ${d.target_calories} kcal` : null);
   }
@@ -1102,13 +1106,15 @@ function buildActivitySection(d, { uidMap = PASSTHROUGH_UID_MAP } = {}) {
 }
 
 function buildVitalsSection(data, { uidMap = PASSTHROUGH_UID_MAP } = {}) {
-  const avgHrVal = data.heartrate_summary ? `${fmtNumber(data.heartrate_summary.avg)}` : null;
+  // Canonical stores the formatted display value with units; rollup template
+  // only appends contextual qualifiers (avg, etc.) — never the same unit.
+  const avgHrVal = data.heartrate_summary ? `${fmtNumber(data.heartrate_summary.avg)} bpm` : null;
   const spo2Val = data.daily_spo2?.spo2_percentage?.average != null
     ? `${fmtNumber(data.daily_spo2.spo2_percentage.average)}%`
     : null;
   const dayStressVal = data.daily_stress?.day_summary ? titleCase(data.daily_stress.day_summary) : null;
   const rollupParts = [
-    avgHrVal ? `${canonRef(uidMap, "oura-canon-avg-hr", avgHrVal)} bpm avg` : null,
+    avgHrVal ? `${canonRef(uidMap, "oura-canon-avg-hr", avgHrVal)} avg` : null,
     spo2Val ? `SpO2 ${canonRef(uidMap, "oura-canon-spo2-average", spo2Val)}` : null,
     dayStressVal ? `Day stress ${canonRef(uidMap, "oura-canon-day-stress", dayStressVal)}` : null,
   ];
@@ -1116,7 +1122,7 @@ function buildVitalsSection(data, { uidMap = PASSTHROUGH_UID_MAP } = {}) {
   if (data.heartrate_summary) {
     lines.push("  - Daytime heart rate #.oura-viz-heart-rate");
     lines.push(`    - ${summaryLine("Heart rate", data.heartrate_summary, "bpm")}`);
-    pushIf(lines, canonAndAttr(uidMap, "oura-canon-avg-hr", "Avg HR", avgHrVal != null ? `${avgHrVal} bpm` : null, { indent: 4 }));
+    pushIf(lines, canonAndAttr(uidMap, "oura-canon-avg-hr", "Avg HR", avgHrVal, { indent: 4 }));
     const hrSeries = formatNumericSeries(data.heartrate_series || []);
     pushIf(lines, hrSeries ? `    - heart-rate-series:: ${hrSeries} ${HIDDEN_SOURCE_TAGS}` : null);
   }
