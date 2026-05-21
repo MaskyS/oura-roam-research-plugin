@@ -32,6 +32,8 @@ const OURA_FETCH_CHUNK_DAYS = 30;
 const HEARTBEAT_STALE_MS = 6 * 60 * 1000;
 const SYNC_TICK_MS = 60 * 1000;
 const SUMMARY_LAYOUT_VERSION = 6;
+const WEEKLY_SLEEP_AXIS_START_MIN = 18 * 60;
+const WEEKLY_SLEEP_AXIS_END_MIN = 34 * 60;
 const ROAM_MUTATION_WINDOW_MS = 60_000;
 const ROAM_MUTATION_LIMIT = 1500;
 const ROAM_MUTATION_HEADROOM = 100;
@@ -1500,8 +1502,9 @@ function buildWeeklyReportModel(text) {
     label: days[idx] ? shortDateLabel(days[idx]) : `Day ${idx + 1}`,
     roamLabel: days[idx] ? dayAliasRoamString(days[idx], shortDateLabel(days[idx])) : null,
     window,
-    asleepMinutes: Number.isFinite(minutes.asleep[idx]) ? minutes.asleep[idx] : null,
+    asleepMinutes: window && Number.isFinite(minutes.asleep[idx]) ? minutes.asleep[idx] : null,
   })) : [];
+  const sleepSummary = weeklySleepSummary(sleepRows);
   const metrics = Object.fromEntries(WEEKLY_VIZ_METRICS.map(([label, key, color, unit]) => [
     key,
     parseWeeklyMetric(text, label, key, color, unit),
@@ -1517,7 +1520,7 @@ function buildWeeklyReportModel(text) {
     roamLabel: dayAliasRoamString(dayISO, shortDateLabel(dayISO)),
     labels: labels.map((label) => ({ label, roamLabel: pageLinkRoamString(label) })),
   }));
-  return { sleepRows, metrics, drivers, events };
+  return { sleepRows, sleepSummary, metrics, drivers, events };
 }
 
 function buildWeeklyReportView(model, fallbackHtml) {
@@ -1535,46 +1538,93 @@ function WeeklyReportComponent(React, model) {
   return h("div", { className: "oura-week-report" }, sections);
 }
 
-function WeeklySleepTimingComponent(React, { sleepRows, metrics }) {
+function WeeklySleepTimingComponent(React, { sleepRows, sleepSummary, metrics }) {
   const h = React.createElement;
   const sleepScore = metrics.sleep_score;
   if (!sleepRows?.length && !sleepScore) return null;
   return h("section", { className: "oura-week-section" }, [
     h("div", { className: "oura-week-title" }, "Sleep timing"),
-    sleepRows?.length ? WeeklySleepScaleComponent(React) : null,
-    ...(sleepRows || []).map((row, idx) => WeeklySleepRowComponent(React, { row, key: row.dayISO || idx })),
+    sleepRows?.length ? WeeklySleepPlotComponent(React, { rows: sleepRows, summary: sleepSummary }) : null,
+    sleepRows?.length ? WeeklySleepSummaryComponent(React, { summary: sleepSummary }) : null,
     sleepScore ? WeeklyMetricComponent(React, { metric: sleepScore }) : null,
   ].filter(Boolean));
 }
 
-function WeeklySleepScaleComponent(React) {
+function WeeklySleepPlotComponent(React, { rows, summary }) {
   const h = React.createElement;
-  return h("div", { className: "oura-week-sleep-scale", "aria-hidden": true }, weeklySleepScaleTicks().map((tick) => (
-    h("span", {
-      key: tick.label,
-      className: tick.edge ? `oura-week-scale-${tick.edge}` : "",
-      style: { left: `${tick.pct.toFixed(2)}%` },
-    }, tick.label)
-  )));
+  if (!rows?.length) return null;
+  const ticks = weeklySleepScaleTicks();
+  const style = { "--oura-week-day-count": String(rows.length) };
+  const band = summary?.typicalWindow
+    ? h("div", {
+        className: "oura-week-sleep-typical-band",
+        style: {
+          top: `${summary.typicalWindow.top.toFixed(2)}%`,
+          height: `${summary.typicalWindow.height.toFixed(2)}%`,
+        },
+        title: `Median in-bed window ${summary.typicalWindow.startLabel}-${summary.typicalWindow.endLabel}`,
+      })
+    : null;
+  return h("div", {
+    className: "oura-week-sleep-plot",
+    style,
+    role: "img",
+    "aria-label": weeklySleepAriaLabel(rows, summary),
+  }, [
+    h("div", { className: "oura-week-sleep-axis", "aria-hidden": true }, ticks.map((tick) => (
+      h("span", {
+        key: tick.label,
+        className: tick.midnight ? "oura-week-scale-midnight" : "",
+        style: { top: `${tick.pct.toFixed(2)}%` },
+      }, tick.label)
+    ))),
+    h("div", { className: "oura-week-sleep-chart" }, [
+      h("div", { className: "oura-week-sleep-day-row" }, rows.map((row, idx) => (
+        h("span", { key: row.dayISO || idx }, hText(React, row.roamLabel || row.label))
+      ))),
+      h("div", { className: "oura-week-sleep-body" }, [
+        ...ticks.map((tick) => h("span", {
+          key: `line-${tick.label}`,
+          className: tick.midnight ? "oura-week-sleep-gridline oura-week-sleep-gridline-midnight" : "oura-week-sleep-gridline",
+          style: { top: `${tick.pct.toFixed(2)}%` },
+        })),
+        band,
+        ...rows.map((row, idx) => WeeklySleepColumnComponent(React, { row, key: row.dayISO || idx })),
+      ].filter(Boolean)),
+      h("div", { className: "oura-week-sleep-duration-row" }, rows.map((row, idx) => (
+        h("span", { key: row.dayISO || idx }, row.window && Number.isFinite(row.asleepMinutes) ? fmtSecondsAsDuration(row.asleepMinutes * 60) : "—")
+      ))),
+    ]),
+  ]);
 }
 
-function WeeklySleepRowComponent(React, { row, key }) {
+function WeeklySleepColumnComponent(React, { row, key }) {
   const h = React.createElement;
-  const label = row.roamLabel || row.label;
   if (!row.window) {
-    return h("div", { className: "oura-week-sleep-row", key }, [
-      h("span", null, hText(React, label)),
-      h("div", { className: "oura-week-sleep-track" }),
-      h("em", null, "—"),
-    ]);
+    return h("div", { className: "oura-week-sleep-column oura-week-sleep-column-empty", key }, h("span", null, "—"));
   }
-  const range = `${row.window.startLabel}-${row.window.endLabel}`;
-  const asleep = Number.isFinite(row.asleepMinutes) ? ` · ${row.asleepMinutes}m asleep` : "";
-  return h("div", { className: "oura-week-sleep-row", key }, [
-    h("span", null, hText(React, label)),
-    h("div", { className: "oura-week-sleep-track" }, h("i", { style: { left: `${row.window.left.toFixed(1)}%`, width: `${row.window.width.toFixed(1)}%` } })),
-    h("em", null, `${range}${asleep}`),
-  ]);
+  return h("div", { className: "oura-week-sleep-column", key }, h("i", {
+    style: { top: `${row.window.top.toFixed(2)}%`, height: `${row.window.height.toFixed(2)}%` },
+    title: weeklySleepTooltip(row),
+    "aria-label": weeklySleepTooltip(row),
+  }));
+}
+
+function WeeklySleepSummaryComponent(React, { summary }) {
+  const h = React.createElement;
+  if (!summary) return null;
+  const items = [
+    summary.avgAsleep ? ["Avg asleep", summary.avgAsleep] : null,
+    summary.bedRange ? ["Bed range", summary.bedRange] : null,
+    summary.wakeRange ? ["Wake range", summary.wakeRange] : null,
+  ].filter(Boolean);
+  if (!items.length) return null;
+  return h("div", { className: "oura-week-sleep-summary" }, items.map(([label, value]) => (
+    h("span", { key: label }, [
+      h("em", null, label),
+      h("strong", null, value),
+    ])
+  )));
 }
 
 function WeeklyRecoveryComponent(React, { metrics }) {
@@ -1682,20 +1732,20 @@ function pageLinkRoamString(label) {
 }
 
 function weeklySleepTimingHtml(text) {
+  const days = parseWeeklyDays(text);
   const windows = parseWeeklySleepWindows(text);
   const minutes = parseWeeklySleepMinutes(text);
   if (windows.length === 0 && minutes.asleep.length === 0) return "";
-  const dayLabels = parseWeeklyDays(text).map(shortDateLabel);
-  const rows = windows.length > 0 ? windows.map((window, idx) => {
-    const label = dayLabels[idx] || `Day ${idx + 1}`;
-    if (!window) return `<div class="oura-week-sleep-row"><span>${escapeHtml(label)}</span><div class="oura-week-sleep-track"></div><em>—</em></div>`;
-    const asleep = Number.isFinite(minutes.asleep[idx]) ? `${minutes.asleep[idx]}m asleep` : "";
-    const range = `${window.startLabel}-${window.endLabel}`;
-    return `<div class="oura-week-sleep-row"><span>${escapeHtml(label)}</span><div class="oura-week-sleep-track"><i style="left:${window.left.toFixed(1)}%;width:${window.width.toFixed(1)}%"></i></div><em>${escapeHtml(range)}${asleep ? ` · ${escapeHtml(asleep)}` : ""}</em></div>`;
-  }).join("") : "";
+  const sleepRows = windows.length > 0 ? windows.map((window, idx) => ({
+    dayISO: days[idx] || null,
+    label: days[idx] ? shortDateLabel(days[idx]) : `Day ${idx + 1}`,
+    window,
+    asleepMinutes: window && Number.isFinite(minutes.asleep[idx]) ? minutes.asleep[idx] : null,
+  })) : [];
+  const summary = weeklySleepSummary(sleepRows);
+  const rows = weeklySleepPlotHtml(sleepRows, summary) + weeklySleepSummaryHtml(summary);
   const sleepScore = weeklyMetricRow(text, "Sleep", "sleep_score", "#3f6f8f", "score");
-  const scale = weeklySleepScaleHtml();
-  return `<section class="oura-week-section"><div class="oura-week-title">Sleep timing</div>${scale}${rows}${sleepScore}</section>`;
+  return `<section class="oura-week-section"><div class="oura-week-title">Sleep timing</div>${rows}${sleepScore}</section>`;
 }
 
 function weeklyRecoveryHtml(text) {
@@ -1766,42 +1816,131 @@ function parseWeeklySleepWindows(text) {
 }
 
 function sleepWindowLayout(startLabel, endLabel) {
-  const chartStart = 20 * 60;
-  const chartEnd = 34 * 60;
   let start = clockMinutes(startLabel);
   let end = clockMinutes(endLabel);
   if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
-  if (start < chartStart) start += 24 * 60;
+  if (start < WEEKLY_SLEEP_AXIS_START_MIN) start += 24 * 60;
   if (end <= start) end += 24 * 60;
-  const left = clamp(((start - chartStart) / (chartEnd - chartStart)) * 100, 0, 100);
-  const right = clamp(((end - chartStart) / (chartEnd - chartStart)) * 100, 0, 100);
-  return { startLabel, endLabel, left, width: Math.max(2, right - left) };
+  const top = sleepAxisPctFromMinutes(start);
+  const bottom = sleepAxisPctFromMinutes(end);
+  const height = Math.max(2, bottom - top);
+  return { startLabel, endLabel, left: top, width: height, top, height, startMinutes: start, endMinutes: end };
 }
 
 function weeklySleepScaleTicks() {
   return [
-    { label: "20:00", edge: "start" },
-    { label: "00:00" },
-    { label: "04:00" },
-    { label: "08:00" },
-    { label: "10:00", edge: "end" },
+    { label: "18:00" },
+    { label: "22:00" },
+    { label: "00:00", midnight: true },
+    { label: "02:00" },
+    { label: "06:00" },
+    { label: "10:00" },
   ].map((tick) => ({ ...tick, pct: sleepAxisPct(tick.label) }));
 }
 
 function sleepAxisPct(label) {
-  const chartStart = 20 * 60;
-  const chartEnd = 34 * 60;
   let minutes = clockMinutes(label);
   if (!Number.isFinite(minutes)) return 0;
-  if (minutes < chartStart) minutes += 24 * 60;
-  return clamp(((minutes - chartStart) / (chartEnd - chartStart)) * 100, 0, 100);
+  if (minutes < WEEKLY_SLEEP_AXIS_START_MIN) minutes += 24 * 60;
+  return sleepAxisPctFromMinutes(minutes);
 }
 
-function weeklySleepScaleHtml() {
-  return `<div class="oura-week-sleep-scale" aria-hidden="true">${weeklySleepScaleTicks().map((tick) => {
-    const cls = tick.edge ? ` class="oura-week-scale-${tick.edge}"` : "";
-    return `<span${cls} style="left:${tick.pct.toFixed(2)}%">${escapeHtml(tick.label)}</span>`;
-  }).join("")}</div>`;
+function sleepAxisPctFromMinutes(minutes) {
+  return clamp(((minutes - WEEKLY_SLEEP_AXIS_START_MIN) / (WEEKLY_SLEEP_AXIS_END_MIN - WEEKLY_SLEEP_AXIS_START_MIN)) * 100, 0, 100);
+}
+
+function weeklySleepSummary(rows) {
+  const valid = (rows || []).filter((row) => row.window);
+  if (!valid.length) return null;
+  const starts = valid.map((row) => row.window.startMinutes).filter(Number.isFinite);
+  const ends = valid.map((row) => row.window.endMinutes).filter(Number.isFinite);
+  const asleep = valid.map((row) => row.asleepMinutes).filter(Number.isFinite);
+  const startMedian = medianNumber(starts);
+  const endMedian = medianNumber(ends);
+  const typicalWindow = Number.isFinite(startMedian) && Number.isFinite(endMedian)
+    ? axisWindowFromMinutes(startMedian, endMedian)
+    : null;
+  const avgAsleep = asleep.length
+    ? fmtSecondsAsDuration(Math.round(asleep.reduce((sum, n) => sum + n, 0) / asleep.length) * 60)
+    : null;
+  return {
+    typicalWindow,
+    avgAsleep,
+    bedRange: formatClockRangeFromMinutes(Math.min(...starts), Math.max(...starts)),
+    wakeRange: formatClockRangeFromMinutes(Math.min(...ends), Math.max(...ends)),
+  };
+}
+
+function axisWindowFromMinutes(start, end) {
+  const top = sleepAxisPctFromMinutes(start);
+  const bottom = sleepAxisPctFromMinutes(end);
+  return {
+    startLabel: formatClockFromAxisMinutes(start),
+    endLabel: formatClockFromAxisMinutes(end),
+    top,
+    height: Math.max(2, bottom - top),
+  };
+}
+
+function formatClockRangeFromMinutes(start, end) {
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  return `${formatClockFromAxisMinutes(start)}-${formatClockFromAxisMinutes(end)}`;
+}
+
+function formatClockFromAxisMinutes(value) {
+  const minutes = ((Math.round(value) % (24 * 60)) + (24 * 60)) % (24 * 60);
+  const hh = Math.floor(minutes / 60);
+  const mm = minutes % 60;
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+
+function medianNumber(values) {
+  const nums = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!nums.length) return null;
+  const mid = Math.floor(nums.length / 2);
+  return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
+}
+
+function weeklySleepTooltip(row) {
+  const parts = [row.label, `${row.window.startLabel}-${row.window.endLabel}`];
+  if (Number.isFinite(row.asleepMinutes)) parts.push(`${fmtSecondsAsDuration(row.asleepMinutes * 60)} asleep`);
+  return parts.join(" · ");
+}
+
+function weeklySleepAriaLabel(rows, summary) {
+  const intro = summary?.avgAsleep ? `Weekly sleep timing. Average asleep ${summary.avgAsleep}.` : "Weekly sleep timing.";
+  const entries = (rows || []).map((row) => row.window ? weeklySleepTooltip(row) : `${row.label} no sleep window`).join("; ");
+  return `${intro} ${entries}`.trim();
+}
+
+function weeklySleepPlotHtml(rows, summary) {
+  if (!rows?.length) return "";
+  const ticks = weeklySleepScaleTicks();
+  const style = `--oura-week-day-count:${rows.length}`;
+  const axis = `<div class="oura-week-sleep-axis" aria-hidden="true">${ticks.map((tick) => `<span${tick.midnight ? ` class="oura-week-scale-midnight"` : ""} style="top:${tick.pct.toFixed(2)}%">${escapeHtml(tick.label)}</span>`).join("")}</div>`;
+  const dayRow = `<div class="oura-week-sleep-day-row">${rows.map((row) => `<span>${escapeHtml(row.label)}</span>`).join("")}</div>`;
+  const grid = ticks.map((tick) => `<span class="oura-week-sleep-gridline${tick.midnight ? " oura-week-sleep-gridline-midnight" : ""}" style="top:${tick.pct.toFixed(2)}%"></span>`).join("");
+  const band = summary?.typicalWindow
+    ? `<div class="oura-week-sleep-typical-band" style="top:${summary.typicalWindow.top.toFixed(2)}%;height:${summary.typicalWindow.height.toFixed(2)}%" title="Median in-bed window ${escapeHtml(summary.typicalWindow.startLabel)}-${escapeHtml(summary.typicalWindow.endLabel)}"></div>`
+    : "";
+  const columns = rows.map((row) => {
+    if (!row.window) return `<div class="oura-week-sleep-column oura-week-sleep-column-empty"><span>—</span></div>`;
+    const title = escapeHtml(weeklySleepTooltip(row));
+    return `<div class="oura-week-sleep-column"><i style="top:${row.window.top.toFixed(2)}%;height:${row.window.height.toFixed(2)}%" title="${title}" aria-label="${title}"></i></div>`;
+  }).join("");
+  const durations = `<div class="oura-week-sleep-duration-row">${rows.map((row) => `<span>${row.window && Number.isFinite(row.asleepMinutes) ? escapeHtml(fmtSecondsAsDuration(row.asleepMinutes * 60)) : "—"}</span>`).join("")}</div>`;
+  return `<div class="oura-week-sleep-plot" style="${style}" role="img" aria-label="${escapeHtml(weeklySleepAriaLabel(rows, summary))}">${axis}<div class="oura-week-sleep-chart">${dayRow}<div class="oura-week-sleep-body">${grid}${band}${columns}</div>${durations}</div></div>`;
+}
+
+function weeklySleepSummaryHtml(summary) {
+  if (!summary) return "";
+  const items = [
+    summary.avgAsleep ? ["Avg asleep", summary.avgAsleep] : null,
+    summary.bedRange ? ["Bed range", summary.bedRange] : null,
+    summary.wakeRange ? ["Wake range", summary.wakeRange] : null,
+  ].filter(Boolean);
+  if (!items.length) return "";
+  return `<div class="oura-week-sleep-summary">${items.map(([label, value]) => `<span><em>${escapeHtml(label)}</em><strong>${escapeHtml(value)}</strong></span>`).join("")}</div>`;
 }
 
 function clockMinutes(label) {
@@ -1815,7 +1954,9 @@ function parseWeeklySleepMinutes(text) {
   const parseList = (name) => {
     const m = raw.match(new RegExp(`${name}=([0-9,]*)`, "i"));
     return (m?.[1] || "").split(",").map((s) => {
-      const n = Number(s.trim());
+      const token = s.trim();
+      if (!token) return null;
+      const n = Number(token);
       return Number.isFinite(n) ? n : null;
     });
   };
