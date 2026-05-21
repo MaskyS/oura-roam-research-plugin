@@ -27,6 +27,11 @@ import {
   sleepPhaseSummaryLines,
   stripDotClassTags,
 } from "../plugin/oura-core.js";
+import {
+  backfillDaysFromDateInput,
+  buildDailyReportModel,
+  parseSummaryScores,
+} from "../plugin/extension.source.js";
 
 test("formats durations, score tiers, and timestamp wall-clock times", () => {
   assert.equal(fmtSecondsAsDuration(3660), "1h 1m");
@@ -164,6 +169,8 @@ test("builds summary blocks without duplicate score attributes", () => {
     sleep: { average_hrv: 45, lowest_heart_rate: 48, total_sleep_duration: 300 * 60, time_in_bed: 330 * 60, app_sleep_phase_5_min: "1122" },
   });
   assert.match(summary, /Daily summary #\.oura-summary #\.oura-viz-summary/);
+  assert.match(summary, /data-availability:: sleep=present,readiness=present,activity=present,heart_rate=present #\.oura-summary-source #\.oura-source-hidden/);
+  assert.match(summary, /sleep-state:: type=missing,reason=none,score_null=false,durations_null=false #\.oura-summary-source #\.oura-source-hidden/);
   assert.match(summary, /Scores: Sleep 85 · Readiness 78 · Activity 90 #\.oura-summary-source #\.oura-source-hidden/);
   assert.match(summary, /Physiology: HRV 45 ms · RHR 48 bpm · Steps 8,543 #\.oura-summary-source #\.oura-source-hidden/);
   assert.match(summary, /sleep-window:: .*asleep_min=/);
@@ -172,6 +179,62 @@ test("builds summary blocks without duplicate score attributes", () => {
   assert.doesNotMatch(summary, /Sleep Score::/);
   assert.doesNotMatch(summary, /Readiness Score::/);
   assert.doesNotMatch(summary, /Activity Score::/);
+});
+
+test("summary source marks partial-day score availability without using baselines as scores", () => {
+  const summary = buildSummarySection({
+    daily_sleep: { score: null },
+    daily_readiness: { score: null },
+    daily_activity: { score: 93, steps: 9639 },
+    sleep: null,
+  }, { baselines: { sleep_score: 72.8, readiness_score: 72, activity_score: 93, hrv: 60.8, rhr: 54.2, steps: 9639 } });
+
+  assert.match(summary, /data-availability:: sleep=present,readiness=present,activity=present,heart_rate=missing/);
+  assert.match(summary, /sleep-state:: type=missing,reason=none,score_null=true,durations_null=false/);
+  assert.match(summary, /Scores: Activity 93/);
+  assert.match(summary, /Baselines: Sleep 72.8 · Readiness 72 · Activity 93 · HRV 60.8 · RHR 54.2 · Steps 9639/);
+});
+
+test("summary score parser does not fall back to baseline text", () => {
+  const text = [
+    "Daily summary #.oura-summary #.oura-viz-summary",
+    "Baselines: Sleep 72.8 · Readiness 72 · Activity 93 · HRV 60.8 · RHR 54.2 · Steps 9639 #.oura-summary-source #.oura-source-hidden",
+  ].join("\n");
+  const scores = parseSummaryScores(text);
+
+  assert.deepEqual(scores.map((score) => [score.label, score.value, score.present]), [
+    ["Sleep", null, false],
+    ["Readiness", null, false],
+    ["Activity", null, false],
+  ]);
+});
+
+test("daily report model renders today's absent sleep scores as pending, not baseline values", () => {
+  const text = [
+    "Daily summary #.oura-summary #.oura-viz-summary",
+    "data-availability:: sleep=present,readiness=present,activity=present,heart_rate=present #.oura-summary-source #.oura-source-hidden",
+    "sleep-state:: type=missing,reason=none,score_null=true,durations_null=false #.oura-summary-source #.oura-source-hidden",
+    "Baselines: Sleep 72.8 · Readiness 72 · Activity 93 · HRV 60.8 · RHR 54.2 · Steps 9639 #.oura-summary-source #.oura-source-hidden",
+  ].join("\n");
+  const model = buildDailyReportModel(text, true);
+
+  assert.equal(model.sleepScore.present, false);
+  assert.equal(model.sleepScore.value, null);
+  assert.equal(model.sleepScore.emptyState.label, "Pending");
+  assert.equal(model.readiness.emptyState.label, "Pending");
+  assert.equal(model.activityScore.emptyState.label, "Pending");
+  assert.equal(model.sleepEmptyState.message, "Last night not synced yet");
+});
+
+test("backfill date input parses ISO dates as an inclusive sync window", () => {
+  const today = new Date(2026, 4, 21, 12, 0, 0);
+
+  assert.deepEqual(backfillDaysFromDateInput("2026-05-21", today), { ok: true, days: 1, clamped: false });
+  assert.deepEqual(backfillDaysFromDateInput("2026-05-20", today), { ok: true, days: 2, clamped: false });
+  assert.deepEqual(backfillDaysFromDateInput("2026-02-30", today), { ok: false, reason: "invalid" });
+  assert.deepEqual(backfillDaysFromDateInput("05/20/2026", today), { ok: false, reason: "format" });
+  assert.deepEqual(backfillDaysFromDateInput("2026-05-22", today), { ok: false, reason: "future" });
+  assert.deepEqual(backfillDaysFromDateInput("2010-01-01", today), { ok: true, days: 3650, clamped: true });
 });
 
 test("buildSummarySection emits hidden bedtime and contributor source rows", () => {
@@ -443,9 +506,9 @@ test("buildDayMarkdown with uidMap emits canonical + attribute pairs and ref-bas
     }],
   });
   const md = buildDayMarkdown("2026-05-13", byDay["2026-05-13"], { uidMap });
-  // Canonical primitives carry the canon class + hidden source marker + uid marker.
-  assert.match(md, /^\s*-\s+88 #\.oura-canon-sleep-score #\.oura-source-hidden <roam-uid="u-\d+"\/>\s*$/m);
-  assert.match(md, /^\s*-\s+8h 35m #\.oura-canon-total-sleep #\.oura-source-hidden <roam-uid="u-\d+"\/>\s*$/m);
+  // Canonical primitives carry the canon class + uid marker.
+  assert.match(md, /^\s*-\s+88 #\.oura-canon-sleep-score <roam-uid="u-\d+"\/>\s*$/m);
+  assert.match(md, /^\s*-\s+8h 35m #\.oura-canon-total-sleep <roam-uid="u-\d+"\/>\s*$/m);
   // Attribute refs the canonical via block-ref syntax (tier suffix on score attributes).
   assert.match(md, /Sleep Score:: \(\(u-\d+\)\) #\.oura-score-optimal/);
   assert.match(md, /Readiness Score:: \(\(u-\d+\)\) #\.oura-score-good/);

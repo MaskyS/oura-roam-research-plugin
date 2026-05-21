@@ -405,8 +405,8 @@ NODE
 ## Implementation Notes
 
 - The recurring sync window defaults to 7 days.
-- First sync/backfill is intentionally separate: the plugin uses a 90-day
-  default backfill window, caps the setting at 730 days, and fetches Oura in
+- First sync/backfill is intentionally separate: the plugin uses a 365-day
+  default backfill window, caps the setting at 3650 days, and fetches Oura in
   30-day chunks so large imports are not a single large API request. Oura's v2
   API is date-ranged and paginated; 7 days is a product default, not an API
   limit.

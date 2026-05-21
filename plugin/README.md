@@ -6,11 +6,11 @@ For the data-shape and visualization rationale, read
 
 ## What it does
 - Adds a settings panel for the Oura PAT, store page, sync interval, one-time backfill window, DNP embeds, and optional metric groups.
-- Adds command palette entries: **Oura: Sync now** and **Oura: Open Oura page**.
+- Adds command palette entries: **Oura: Sync now**, **Oura: Backfill from date**, and **Oura: Open Oura page**.
 - Adds slash commands: `/oura today`, `/oura yesterday`, `/oura sleep`, and `/oura callout`.
 - Registers the `[!oura]` callout type when enabled.
 - Injects bundled CSS at runtime and also ships `extension.css`; users can still override everything from `roam/css`.
-- Fetches core Oura data plus optional heart rate, SpO2, stress, resilience, cardiovascular age, and VO2 max via Roam's native CORS proxy. Recurring sync stays small; first sync/backfill can import a larger historical window in 30-day API chunks.
+- Fetches core Oura data plus optional heart rate, SpO2, stress, resilience, cardiovascular age, and VO2 max via Roam's native CORS proxy. Recurring sync stays small; first sync/backfill defaults to 365 days, can import up to 3650 days, and fetches in 30-day API chunks.
 - Writes per-day blocks to the configured `[[Oura Ring]]` page with Sleep, Readiness, Activity, Vitals, My Health, Workouts, and Tags sections.
 - Keeps Daily Notes Roam-native: it drops a bare embed of each day's `Daily summary` block only when that Daily Note already exists. It does not silently create missing Daily Notes.
 - Preserves the day root UID on re-sync and reconciles known child blocks instead of recreating a new day root.

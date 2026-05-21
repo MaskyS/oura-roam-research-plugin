@@ -27,8 +27,8 @@ const OURA_BASE = "https://api.ouraring.com/v2/usercollection";
 const LOG_PREFIX = "[oura]";
 const DEFAULT_DAYS_TO_SYNC = 7;
 const MAX_DAYS_TO_SYNC = 90;
-const DEFAULT_BACKFILL_DAYS = 90;
-const MAX_BACKFILL_DAYS = 730;
+const DEFAULT_BACKFILL_DAYS = 365;
+const MAX_BACKFILL_DAYS = 3650;
 const OURA_FETCH_CHUNK_DAYS = 30;
 const HEARTBEAT_STALE_MS = 6 * 60 * 1000;
 const SYNC_TICK_MS = 60 * 1000;
@@ -284,6 +284,28 @@ function asNumber(value, fallback) {
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
+}
+
+export function backfillDaysFromDateInput(input, today = new Date()) {
+  const raw = String(input || "").trim();
+  if (!raw) return { ok: false, reason: "empty" };
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return { ok: false, reason: "format" };
+  const [, yearRaw, monthRaw, dayRaw] = match;
+  const year = Number(yearRaw);
+  const month = Number(monthRaw);
+  const day = Number(dayRaw);
+  const start = new Date(year, month - 1, day);
+  if (start.getFullYear() !== year || start.getMonth() !== month - 1 || start.getDate() !== day) {
+    return { ok: false, reason: "invalid" };
+  }
+  const todayStart = new Date(today);
+  todayStart.setHours(0, 0, 0, 0);
+  start.setHours(0, 0, 0, 0);
+  if (start.getTime() > todayStart.getTime()) return { ok: false, reason: "future" };
+  const days = Math.floor((todayStart.getTime() - start.getTime()) / 86_400_000) + 1;
+  const clampedDays = clamp(days, 1, MAX_BACKFILL_DAYS);
+  return { ok: true, days: clampedDays, clamped: clampedDays !== days };
 }
 
 function showStatusMessage(message, type = "info") {
@@ -2052,6 +2074,7 @@ function renderSummaryVisualizations() {
     const lastSyncDisplay = showPending && runtime.lastSyncAt ? formatSyncedAt(runtime.lastSyncAt) : null;
     const footerParts = [
       lastSyncDisplay ? `Synced ${lastSyncDisplay}` : null,
+      model.sleepEdited ? "Bedtime edited" : null,
       pending.length > 0 ? `${pending.length} pending: ${pending.join(", ")}` : null,
     ].filter(Boolean);
     const dayISO = findDayISOForRenderedBlock(container) || findDayISOBySummarySourceText(text);
@@ -2060,10 +2083,15 @@ function renderSummaryVisualizations() {
   });
 }
 
-function buildDailyReportModel(text, showPending) {
+export function buildDailyReportModel(text, showPending) {
   const baselines = parseSummaryBaselines(text);
   const contribs = parseHiddenContributors(text);
-  const scores = parseSummaryScores(text, baselines, contribs);
+  const availability = parseDataAvailability(text);
+  const sleepState = parseSleepState(text);
+  const scores = parseSummaryScores(text, baselines, contribs).map((score) => ({
+    ...score,
+    emptyState: scoreEmptyState(score, availability, sleepState, showPending),
+  }));
   const stats = parseSummaryStats(text, baselines);
   const scoreByLabel = Object.fromEntries(scores.map((s) => [s.label, s]));
   const statByLabel = Object.fromEntries(stats.map((s) => [s.label, s]));
@@ -2072,12 +2100,20 @@ function buildDailyReportModel(text, showPending) {
   const ranges = parseSummaryRanges(text);
   const drivers = parseDailyDrivers(text);
   const activity = parseActivityProgress(text);
-  const visibleScores = scores.filter((s) => s.present || showPending);
+  const sleepEmptyState = sleepSnapshotEmptyState(scoreByLabel.Sleep, availability, sleepState, showPending);
+  const visibleScores = scores.filter((s) => s.present || s.emptyState?.visible);
   const visibleStats = stats.filter((s) => s.present || showPending);
-  const hasData = visibleScores.length > 0 || visibleStats.length > 0 || Boolean(phase || sleepWindow || drivers.length || activity);
+  const hasData = visibleScores.length > 0
+    || visibleStats.length > 0
+    || sleepEmptyState?.visible
+    || Boolean(phase || sleepWindow || drivers.length || activity);
   return {
     hasData,
     showPending,
+    availability,
+    sleepState,
+    sleepEmptyState,
+    sleepEdited: sleepState.reason === "bedtime_edit",
     readiness: scoreByLabel.Readiness,
     sleepScore: scoreByLabel.Sleep,
     activityScore: scoreByLabel.Activity,
@@ -2089,8 +2125,50 @@ function buildDailyReportModel(text, showPending) {
     readinessRange: ranges.Readiness || null,
     drivers,
     activity,
-    pendingLabels: [...visibleScores, ...visibleStats].filter((c) => !c.present).map((c) => c.label),
+    pendingLabels: [
+      ...visibleScores.filter((c) => c.emptyState?.kind === "pending"),
+      ...visibleStats.filter((c) => !c.present && showPending),
+    ].map((c) => c.label),
   };
+}
+
+function hasAvailabilityValue(availability, key) {
+  return availability && Object.prototype.hasOwnProperty.call(availability, key);
+}
+
+function isSleepTooShortState(sleepState) {
+  return sleepState?.type === "deleted" || sleepState?.durationsNull;
+}
+
+function scoreEmptyState(score, availability, sleepState, showPending) {
+  if (score?.present) return null;
+  const label = score?.label;
+  const availabilityKey = { Sleep: "sleep", Readiness: "readiness", Activity: "activity" }[label];
+  const known = hasAvailabilityValue(availability, availabilityKey);
+  if (label === "Sleep") {
+    if (sleepState?.type === "rest") return { visible: true, kind: "rest", label: "Rest mode" };
+    if (isSleepTooShortState(sleepState)) return { visible: true, kind: "missing", label: "Too short" };
+    if (showPending && (known || !Object.keys(availability || {}).length)) return { visible: true, kind: "pending", label: "Pending" };
+    if (known) return { visible: true, kind: "missing", label: "No data" };
+    return null;
+  }
+  if (label === "Readiness" || label === "Activity") {
+    if (showPending && (known || !Object.keys(availability || {}).length)) return { visible: true, kind: "pending", label: "Pending" };
+    if (known) return { visible: true, kind: "missing", label: "No score" };
+  }
+  return null;
+}
+
+function sleepSnapshotEmptyState(sleepScore, availability, sleepState, showPending) {
+  if (sleepScore?.present) return null;
+  const knownSleep = hasAvailabilityValue(availability, "sleep");
+  if (sleepState?.type === "rest") return { visible: true, kind: "rest", message: "Rest mode" };
+  if (isSleepTooShortState(sleepState)) return { visible: true, kind: "missing", message: "Sleep too short to score" };
+  if (showPending && (knownSleep || !Object.keys(availability || {}).length)) {
+    return { visible: true, kind: "pending", message: "Last night not synced yet" };
+  }
+  if (knownSleep) return { visible: true, kind: "missing", message: "No sleep recorded" };
+  return null;
 }
 
 function normalizeSleepWindow(row) {
@@ -2172,9 +2250,9 @@ function summaryNavData(target) {
 function ScoreStripComponent(React, { model, statusParts }) {
   const h = React.createElement;
   const items = [
-    SummaryScoreItemComponent(React, { label: "Sleep", score: model.sleepScore, showPending: model.showPending, key: "sleep" }),
-    SummaryScoreItemComponent(React, { label: "Readiness", score: model.readiness, showPending: model.showPending, key: "readiness" }),
-    SummaryScoreItemComponent(React, { label: "Activity", score: model.activityScore, showPending: model.showPending, key: "activity" }),
+    SummaryScoreItemComponent(React, { label: "Sleep", score: model.sleepScore, key: "sleep" }),
+    SummaryScoreItemComponent(React, { label: "Readiness", score: model.readiness, key: "readiness" }),
+    SummaryScoreItemComponent(React, { label: "Activity", score: model.activityScore, key: "activity" }),
   ].filter(Boolean);
   if (items.length === 0) return null;
   const status = (statusParts || []).filter(Boolean).join(" · ");
@@ -2184,22 +2262,23 @@ function ScoreStripComponent(React, { model, statusParts }) {
   ].filter(Boolean));
 }
 
-function SummaryScoreItemComponent(React, { label, score, showPending }) {
+function SummaryScoreItemComponent(React, { label, score }) {
   const h = React.createElement;
   if (!score?.present) {
-    return showPending
-      ? h("button", {
-          type: "button",
-          className: "oura-score-strip-item oura-stat-tile oura-score-strip-pending oura-summary-nav",
-          ...summaryNavData(label),
-        }, [
-          h("em", { className: "oura-tile-label" }, hText(React, label)),
-          h("div", { className: "oura-tile-value" }, [
-            h("strong", null, "--"),
-            h("small", null, "Pending"),
-          ]),
-        ])
-      : null;
+    const state = score?.emptyState;
+    if (!state?.visible) return null;
+    const stateClass = state.kind === "pending" ? "oura-score-strip-pending" : "oura-score-strip-empty";
+    return h("button", {
+      type: "button",
+      className: `oura-score-strip-item oura-stat-tile ${stateClass} oura-summary-nav`,
+      ...summaryNavData(label),
+    }, [
+      h("em", { className: "oura-tile-label" }, hText(React, label)),
+      h("div", { className: "oura-tile-value" }, [
+        h("strong", null, "--"),
+        h("small", null, state.label),
+      ]),
+    ]);
   }
   const tier = score.tier || scoreTier(score.value);
   return h("button", {
@@ -2254,13 +2333,16 @@ function SleepSnapshotComponent(React, { model, expanded, onToggle }) {
   const h = React.createElement;
   const { asleep, start, end } = sleepSnapshotParts(model);
   const range = start && end;
-  if (!asleep && !range && !model.showPending) return null;
+  const emptyState = model.sleepEmptyState;
+  if (!asleep && !range && !emptyState?.visible && !model.showPending) return null;
   const arrow = expanded ? "⌃" : "⌄";
   const detailLabel = expanded ? "Hide stages" : "Show stages";
   const hasData = Boolean(asleep || range);
   const isToday = model.showPending;
   let emptyMessage;
-  if (model.sleepScore?.present) {
+  if (emptyState?.message) {
+    emptyMessage = emptyState.message;
+  } else if (model.sleepScore?.present) {
     emptyMessage = "Sleep stages unavailable";
   } else if (isToday) {
     emptyMessage = "Last night not synced yet";
@@ -2429,7 +2511,8 @@ function RecoveryPhysiologyComponent(React, { model }) {
 function OutlookComponent(React, { model }) {
   const h = React.createElement;
   const r = model.readiness;
-  if (!r?.present && !model.showPending) return null;
+  const emptyState = r?.emptyState;
+  if (!r?.present && !emptyState?.visible) return null;
   const tier = r?.present ? (r.tier || scoreTier(r.value)) : null;
   const range = model.readinessRange;
   const limiting = pickLimitingDrivers(model.drivers, "Readiness", tier);
@@ -2454,7 +2537,7 @@ function OutlookComponent(React, { model }) {
         : h("strong", { className: "oura-outlook-number" }, "—"),
       tier
         ? h("span", { className: `oura-outlook-tier oura-tier-${tier}` }, tierLabel(tier))
-        : (r?.present ? null : h("span", { className: "oura-outlook-tier oura-tier-pending" }, "Pending")),
+        : (r?.present ? null : h("span", { className: `oura-outlook-tier oura-tier-${emptyState?.kind || "pending"}` }, emptyState?.label || "Pending")),
       rangeMeta,
     ].filter(Boolean)),
     rangeNode,
@@ -3334,9 +3417,9 @@ function findMetricLine(text, label) {
   return String(text).split(/\n+/).find((line) => pattern.test(line)) || "";
 }
 
-function parseSummaryScores(text, baselines = {}, contribs = {}) {
+export function parseSummaryScores(text, baselines = {}, contribs = {}) {
+  const scoresLine = text.split("\n").find((l) => /^\s*Scores:/i.test(l)) || "";
   return ["Sleep", "Readiness", "Activity"].map((label) => {
-    const scoresLine = text.split("\n").find((l) => /^\s*Scores:/i.test(l)) || text;
     const match = scoresLine.match(new RegExp(`\\b${label}\\s+([0-9]{1,3})\\b`, "i"));
     const value = match ? Number(match[1]) : null;
     const baselineKey = CHIP_BASELINE_KEYS[label];
@@ -3357,7 +3440,7 @@ function parseSummaryScores(text, baselines = {}, contribs = {}) {
 }
 
 function parseSummaryStats(text, baselines = {}) {
-  const physLine = text.split("\n").find((l) => /^\s*Physiology:/i.test(l)) || text;
+  const physLine = text.split("\n").find((l) => /^\s*Physiology:/i.test(l)) || "";
   const hrv = physLine.match(/\bHRV\s+([0-9.]+)\s*ms/i)?.[1];
   const rhr = physLine.match(/\bRHR\s+([0-9.]+)\s*bpm/i)?.[1];
   const steps = physLine.match(/\bSteps\s+([0-9,]+)/i)?.[1];
@@ -3390,6 +3473,22 @@ function parseSummaryBaselines(text) {
     map[key] = Number(m[2]);
   }
   return map;
+}
+
+function parseDataAvailability(text) {
+  return parseKeyValueRow(text, "data-availability");
+}
+
+function parseSleepState(text) {
+  const raw = parseKeyValueRow(text, "sleep-state");
+  const scoreNull = String(raw.score_null || "").toLowerCase() === "true";
+  const durationsNull = String(raw.durations_null || "").toLowerCase() === "true";
+  return {
+    type: raw.type || "missing",
+    reason: raw.reason && raw.reason !== "none" ? raw.reason : null,
+    scoreNull,
+    durationsNull,
+  };
 }
 
 function parseSummaryRanges(text) {
@@ -4006,7 +4105,7 @@ function createSettingsPanel(extensionAPI) {
       {
         id: "backfillDays",
         name: "First sync / backfill window",
-        description: "Days fetched before the first successful sync or when Backfill now is clicked. Default 90; max 730.",
+        description: "Days fetched before the first successful sync or when Backfill now is clicked. Default 365; max 3650.",
         action: { type: "input", placeholder: String(DEFAULT_BACKFILL_DAYS) },
       },
       {
@@ -4091,6 +4190,23 @@ function createSettingsPanel(extensionAPI) {
   });
 }
 
+function backfillFromDate(extensionAPI) {
+  const raw = window.prompt?.("Backfill Oura from date (YYYY-MM-DD)");
+  if (raw == null) return null;
+  const parsed = backfillDaysFromDateInput(raw);
+  if (!parsed.ok) {
+    const message = parsed.reason === "future"
+      ? "Choose today or an earlier date for Oura backfill."
+      : "Enter an Oura backfill date as YYYY-MM-DD.";
+    showStatusMessage(message, "warning");
+    return null;
+  }
+  if (parsed.clamped) {
+    showStatusMessage(`Backfill is limited to ${MAX_BACKFILL_DAYS} days.`, "warning");
+  }
+  return syncOura(extensionAPI, { daysOverride: parsed.days, reason: "backfill-from-date" });
+}
+
 const onload = async ({ extensionAPI }) => {
   runtime.extensionAPI = extensionAPI;
   createSettingsPanel(extensionAPI);
@@ -4102,6 +4218,10 @@ const onload = async ({ extensionAPI }) => {
   extensionAPI.ui.commandPalette.addCommand({
     label: "Oura: Sync now",
     callback: () => syncOura(extensionAPI),
+  });
+  extensionAPI.ui.commandPalette.addCommand({
+    label: "Oura: Backfill from date",
+    callback: () => backfillFromDate(extensionAPI),
   });
   extensionAPI.ui.commandPalette.addCommand({
     label: "Oura: Open Oura page",

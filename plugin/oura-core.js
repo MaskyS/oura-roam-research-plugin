@@ -145,10 +145,10 @@ function canonAndAttr(uidMap, canonKey, attrLabel, value, { indent = 0, attrSuff
     return `${" ".repeat(indent)}- ${attrLabel}:: ${value}${attrSuffix}`;
   }
   const pad = " ".repeat(indent);
-  // Canonical primitive: bare value + stable identity class. Hidden from view
-  // via .oura-source-hidden so the user only sees the labeled attribute below;
-  // the canonical exists to be referenced by attributes, rollups, and tables.
-  const canonical = `${pad}- ${value} #.${canonKey} #.oura-source-hidden <roam-uid="${uid}"/>`;
+  // Canonical primitive: bare value + stable identity class. It stays tucked
+  // under collapsed generated groups while remaining referenceable by
+  // attributes, rollups, and tables.
+  const canonical = `${pad}- ${value} #.${canonKey} <roam-uid="${uid}"/>`;
   const attribute = `${pad}- ${attrLabel}:: ((${uid}))${attrSuffix}`;
   return `${canonical}\n${attribute}`;
 }
@@ -803,6 +803,22 @@ function phaseStringForSleep(sleep) {
   return sleep?.app_sleep_phase_5_min || sleep?.sleep_phase_5_min || null;
 }
 
+function hasPositiveDuration(value) {
+  return isFiniteNumber(value) && value > 0;
+}
+
+function hasAnySleepDuration(sleep) {
+  if (!sleep) return false;
+  return [
+    sleep.total_sleep_duration,
+    sleep.time_in_bed,
+    sleep.deep_sleep_duration,
+    sleep.rem_sleep_duration,
+    sleep.light_sleep_duration,
+    sleep.awake_time,
+  ].some(hasPositiveDuration);
+}
+
 function scoreSummaryPart(label, score) {
   return isFiniteNumber(score) ? `${label} ${score}` : null;
 }
@@ -810,6 +826,25 @@ function scoreSummaryPart(label, score) {
 export function buildSummarySection(data, { baselines = null, ranges = null, uidMap = PASSTHROUGH_UID_MAP } = {}) {
   if (!data) return null;
   const lines = ["- Daily summary #.oura-summary #.oura-viz-summary"];
+  const hasHeartRate = data.sleep?.average_hrv != null
+    || data.sleep?.lowest_heart_rate != null
+    || data.heartrate_summary?.count > 0
+    || (Array.isArray(data.heartrate_series) && data.heartrate_series.length > 0);
+  const availabilityParts = [
+    `sleep=${data.daily_sleep || data.sleep ? "present" : "missing"}`,
+    `readiness=${data.daily_readiness ? "present" : "missing"}`,
+    `activity=${data.daily_activity ? "present" : "missing"}`,
+    `heart_rate=${hasHeartRate ? "present" : "missing"}`,
+  ];
+  lines.push(`  - data-availability:: ${availabilityParts.join(",")} ${SUMMARY_SOURCE_TAGS}`);
+  const sleepStateParts = [
+    `type=${data.sleep?.type || "missing"}`,
+    `reason=${data.sleep?.sleep_analysis_reason || "none"}`,
+    `score_null=${isFiniteNumber(data.daily_sleep?.score) ? "false" : "true"}`,
+    `durations_null=${data.sleep && !hasAnySleepDuration(data.sleep) ? "true" : "false"}`,
+  ];
+  lines.push(`  - sleep-state:: ${sleepStateParts.join(",")} ${SUMMARY_SOURCE_TAGS}`);
+
   const scoreSummaryRef = (label, canonKey, score) => {
     if (!isFiniteNumber(score)) return null;
     return `${label} ${canonRef(uidMap, canonKey, `${score}`)}`;
