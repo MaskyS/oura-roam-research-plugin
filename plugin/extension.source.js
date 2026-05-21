@@ -1481,8 +1481,8 @@ function renderWeeklySurfaceVisualizations() {
   selectOuraBlocks("oura-week-summary").forEach((container) => {
     const text = blockText(container);
     const sections = [
+      weeklyTrendsHtml(text),
       weeklySleepTimingHtml(text),
-      weeklyRecoveryHtml(text),
       weeklyDriverContextHtml(text),
     ].filter(Boolean);
     if (sections.length === 0) return;
@@ -1530,23 +1530,21 @@ function buildWeeklyReportView(model, fallbackHtml) {
 function WeeklyReportComponent(React, model) {
   const h = React.createElement;
   const sections = [
+    WeeklyTrendsComponent(React, model),
     WeeklySleepTimingComponent(React, model),
-    WeeklyRecoveryComponent(React, model),
     WeeklyContextComponent(React, model),
   ].filter(Boolean);
   if (sections.length === 0) return null;
   return h("div", { className: "oura-week-report" }, sections);
 }
 
-function WeeklySleepTimingComponent(React, { sleepRows, sleepSummary, metrics }) {
+function WeeklySleepTimingComponent(React, { sleepRows, sleepSummary }) {
   const h = React.createElement;
-  const sleepScore = metrics.sleep_score;
-  if (!sleepRows?.length && !sleepScore) return null;
+  if (!sleepRows?.length) return null;
   return h("section", { className: "oura-week-section" }, [
     h("div", { className: "oura-week-title" }, "Sleep timing"),
     sleepRows?.length ? WeeklySleepPlotComponent(React, { rows: sleepRows, summary: sleepSummary }) : null,
     sleepRows?.length ? WeeklySleepSummaryComponent(React, { summary: sleepSummary }) : null,
-    sleepScore ? WeeklyMetricComponent(React, { metric: sleepScore }) : null,
   ].filter(Boolean));
 }
 
@@ -1627,12 +1625,12 @@ function WeeklySleepSummaryComponent(React, { summary }) {
   )));
 }
 
-function WeeklyRecoveryComponent(React, { metrics }) {
+function WeeklyTrendsComponent(React, { metrics }) {
   const h = React.createElement;
-  const rows = [metrics.readiness_score, metrics.hrv, metrics.rhr].filter(Boolean);
+  const rows = [metrics.sleep_score, metrics.readiness_score, metrics.activity_score, metrics.hrv, metrics.rhr].filter(Boolean);
   if (rows.length === 0) return null;
   return h("section", { className: "oura-week-section" }, [
-    h("div", { className: "oura-week-title" }, "Recovery trend"),
+    h("div", { className: "oura-week-title" }, "Weekly trends"),
     ...rows.map((metric) => WeeklyMetricComponent(React, { metric })),
   ]);
 }
@@ -1640,23 +1638,115 @@ function WeeklyRecoveryComponent(React, { metrics }) {
 function WeeklyMetricComponent(React, { metric }) {
   const h = React.createElement;
   if (!metric) return null;
-  const svg = metric.unit === "score"
-    ? buildScoreSparklineSvg(metric.values, { width: 360, height: 34, stroke: metric.color })
-    : buildSparklineSvg(metric.values, { width: 360, height: 34, stroke: metric.color, fill: `${metric.color}1a` });
-  const chart = ChartWithValueLabelsComponent(React, {
-    svg,
-    labels: [
-      `start ${formatChartValue(metric.values[0], metric.unit)}`,
-      `range ${formatChartValue(metric.min, metric.unit)}-${formatChartValue(metric.max, metric.unit)}`,
-      `now ${formatChartValue(metric.latest, metric.unit)}`,
-    ],
-  });
-  return h("div", { className: "oura-week-metric", key: metric.key }, [
-    h("span", null, hText(React, metric.label)),
-    h("div", null, chart),
-    h("strong", null, formatChartValue(metric.latest, metric.unit)),
-    h("em", null, `${metric.arrow} ${formatChartValue(Math.abs(metric.diff), metric.unit)} / ${metric.values.length}d`),
+  const svg = buildWeeklyTrendSvg(metric, { width: 440, height: 58 });
+  return h("div", { className: `oura-week-metric oura-week-metric-${metric.unit === "score" ? "score" : "measure"}`, key: metric.key }, [
+    h("div", { className: "oura-week-metric-name" }, [
+      h("span", null, hText(React, metric.label)),
+      h("em", null, weeklyMetricUnitLabel(metric)),
+    ]),
+    h("div", { className: "oura-week-trend-chart" }, [
+      RawHtmlComponent(React, "span", { className: "oura-raw-svg", "aria-hidden": true }, svg),
+      h("div", { className: "oura-week-trend-labels" }, weeklyTrendLabels(metric).map((label) => (
+        h("span", { key: label }, label)
+      ))),
+    ]),
+    h("div", { className: "oura-week-metric-now" }, [
+      h("strong", null, formatChartValue(metric.latest, metric.unit)),
+      h("em", null, "latest"),
+    ]),
+    h("div", { className: "oura-week-metric-change" }, [
+      h("strong", null, weeklyMetricDelta(metric)),
+      h("em", null, `${metric.sampleCount}d`),
+    ]),
   ]);
+}
+
+function weeklyMetricUnitLabel(metric) {
+  if (metric.unit === "score") return "0-100 score";
+  if (metric.unit === "steps") return "steps";
+  return metric.unit;
+}
+
+function weeklyTrendLabels(metric) {
+  return [
+    `start ${formatChartValue(metric.first, metric.unit)}`,
+    `avg ${formatChartValue(metric.avg, metric.unit)}`,
+    `range ${formatChartValue(metric.min, metric.unit)}-${formatChartValue(metric.max, metric.unit)}`,
+    `latest ${formatChartValue(metric.latest, metric.unit)}`,
+  ];
+}
+
+function weeklyMetricDelta(metric) {
+  return `${metric.arrow} ${formatChartValue(Math.abs(metric.diff), metric.unit)}`;
+}
+
+function weeklyTrendAriaLabel(metric) {
+  return `${metric.label} weekly trend: ${weeklyTrendLabels(metric).join(", ")}, change ${weeklyMetricDelta(metric)} over ${metric.sampleCount} days`;
+}
+
+function weeklyTrendPath(points) {
+  let open = false;
+  return points.map((point) => {
+    if (!point) {
+      open = false;
+      return "";
+    }
+    const command = open ? "L" : "M";
+    open = true;
+    return `${command}${point.x.toFixed(2)} ${point.y.toFixed(2)}`;
+  }).filter(Boolean).join(" ");
+}
+
+function buildWeeklyTrendSvg(metric, { width = 440, height = 58 } = {}) {
+  const values = metric?.values || [];
+  const presentValues = metric?.presentValues || values.filter((n) => Number.isFinite(n));
+  if (presentValues.length < 2) return "";
+  const padX = 10;
+  const padTop = 7;
+  const padBottom = 9;
+  const innerW = width - padX * 2;
+  const innerH = height - padTop - padBottom;
+  const slots = Math.max(values.length, presentValues.length, 2);
+  const span = metric.max - metric.min;
+  const domainPad = metric.unit === "score" ? 0 : Math.max(span * 0.22, metric.unit === "ms" ? 2 : 1);
+  const domainMin = metric.unit === "score" ? 0 : Math.max(0, metric.min - domainPad);
+  const domainMax = metric.unit === "score" ? 100 : metric.max + domainPad;
+  const domainSpan = domainMax - domainMin || 1;
+  const xFor = (idx) => padX + (idx / (slots - 1)) * innerW;
+  const yFor = (value) => padTop + (1 - ((clamp(value, domainMin, domainMax) - domainMin) / domainSpan)) * innerH;
+  const points = values.map((value, idx) => Number.isFinite(value)
+    ? { x: xFor(idx), y: yFor(value), value, idx }
+    : null);
+  const finitePoints = points.filter(Boolean);
+  const lastPoint = finitePoints[finitePoints.length - 1];
+  const path = weeklyTrendPath(points);
+  const vGrid = Array.from({ length: slots }, (_, idx) => (
+    `<line x1="${xFor(idx).toFixed(2)}" y1="${padTop}" x2="${xFor(idx).toFixed(2)}" y2="${height - padBottom}" class="oura-week-trend-grid-v"></line>`
+  )).join("");
+  const hGridValues = metric.unit === "score"
+    ? [85, 70, 60]
+    : [domainMax, metric.avg, domainMin];
+  const hGrid = hGridValues.map((value) => (
+    `<line x1="${padX}" y1="${yFor(value).toFixed(2)}" x2="${width - padX}" y2="${yFor(value).toFixed(2)}" class="oura-week-trend-grid-h"></line>`
+  )).join("");
+  const band = (top, bottom, cls) => {
+    const y = yFor(top);
+    const h = Math.max(1, yFor(bottom) - y);
+    return `<rect x="${padX}" y="${y.toFixed(2)}" width="${innerW}" height="${h.toFixed(2)}" class="${cls}"></rect>`;
+  };
+  const bands = metric.unit === "score"
+    ? [
+        band(100, 85, "oura-week-score-band-optimal"),
+        band(85, 70, "oura-week-score-band-good"),
+        band(70, 60, "oura-week-score-band-fair"),
+        band(60, 0, "oura-week-score-band-low"),
+      ].join("")
+    : "";
+  const avgLine = metric.unit === "score" ? "" : `<line x1="${padX}" y1="${yFor(metric.avg).toFixed(2)}" x2="${width - padX}" y2="${yFor(metric.avg).toFixed(2)}" class="oura-week-trend-avg-line"></line>`;
+  const markers = finitePoints.map((point) => (
+    `<circle cx="${point.x.toFixed(2)}" cy="${point.y.toFixed(2)}" r="${point === lastPoint ? "3.1" : "2.1"}" class="${point === lastPoint ? "oura-week-trend-dot-latest" : "oura-week-trend-dot"}"></circle>`
+  )).join("");
+  return `<svg class="oura-week-trend-svg${metric.unit === "score" ? " oura-week-score-trend-svg" : ""}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(weeklyTrendAriaLabel(metric))}" style="--oura-trend-color:${escapeHtml(metric.color)}">${bands}${vGrid}${hGrid}${avgLine}<path d="${path}" class="oura-week-trend-line"></path>${markers}</svg>`;
 }
 
 function WeeklyContextComponent(React, { drivers, events }) {
@@ -1698,13 +1788,14 @@ function parseWeeklyMetric(text, label, key, color, unit) {
     .replace(/\s+#\.[A-Za-z][-\w]*.*$/, "")
     .split(",")
     .map((s) => s.trim())
-    .map((s) => (s === "" ? null : Number(s)))
-    .filter((n) => Number.isFinite(n));
-  if (values.length < 2) return null;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const latest = values[values.length - 1];
-  const first = values[0];
+    .map((s) => (s === "" ? null : Number(s)));
+  const presentValues = values.filter((n) => Number.isFinite(n));
+  if (presentValues.length < 2) return null;
+  const min = Math.min(...presentValues);
+  const max = Math.max(...presentValues);
+  const latest = presentValues[presentValues.length - 1];
+  const first = presentValues[0];
+  const avg = presentValues.reduce((sum, n) => sum + n, 0) / presentValues.length;
   const diff = latest - first;
   return {
     label,
@@ -1712,8 +1803,12 @@ function parseWeeklyMetric(text, label, key, color, unit) {
     color,
     unit,
     values,
+    presentValues,
+    sampleCount: presentValues.length,
+    slotCount: values.length,
     min,
     max,
+    avg,
     latest,
     first,
     diff,
@@ -1744,17 +1839,18 @@ function weeklySleepTimingHtml(text) {
   })) : [];
   const summary = weeklySleepSummary(sleepRows);
   const rows = weeklySleepPlotHtml(sleepRows, summary) + weeklySleepSummaryHtml(summary);
-  const sleepScore = weeklyMetricRow(text, "Sleep", "sleep_score", "#3f6f8f", "score");
-  return `<section class="oura-week-section"><div class="oura-week-title">Sleep timing</div>${rows}${sleepScore}</section>`;
+  return `<section class="oura-week-section"><div class="oura-week-title">Sleep timing</div>${rows}</section>`;
 }
 
-function weeklyRecoveryHtml(text) {
+function weeklyTrendsHtml(text) {
   const rows = [
+    weeklyMetricRow(text, "Sleep", "sleep_score", "#3a8f7a", "score"),
     weeklyMetricRow(text, "Readiness", "readiness_score", "#27789d", "score"),
+    weeklyMetricRow(text, "Activity", "activity_score", "#c87a3d", "score"),
     weeklyMetricRow(text, "HRV", "hrv", "#7e67c5", "ms"),
     weeklyMetricRow(text, "RHR", "rhr", "#d46f2c", "bpm"),
   ].filter(Boolean).join("");
-  return rows ? `<section class="oura-week-section"><div class="oura-week-title">Recovery trend</div>${rows}</section>` : "";
+  return rows ? `<section class="oura-week-section"><div class="oura-week-title">Weekly trends</div>${rows}</section>` : "";
 }
 
 function weeklyDriverContextHtml(text) {
@@ -1772,32 +1868,10 @@ function weeklyDriverContextHtml(text) {
 }
 
 function weeklyMetricRow(text, label, key, color, unit) {
-  const line = text.match(new RegExp(`${key}-trend::?\\s*([^\\n]+)`, "i"));
-  if (!line) return "";
-  const values = line[1]
-    .replace(/\s+#\.[A-Za-z][-\w]*.*$/, "")
-    .split(",")
-    .map((s) => s.trim())
-    .map((s) => (s === "" ? null : Number(s)));
-  const present = values.filter((n) => Number.isFinite(n));
-  if (present.length < 2) return "";
-  const min = Math.min(...present);
-  const max = Math.max(...present);
-  const svg = chartWithValueLabels(
-    unit === "score"
-      ? buildScoreSparklineSvg(present, { width: 360, height: 34, stroke: color })
-      : buildSparklineSvg(present, { width: 360, height: 34, stroke: color, fill: `${color}1a` }),
-    [
-      `start ${formatChartValue(present[0], unit)}`,
-      `range ${formatChartValue(min, unit)}-${formatChartValue(max, unit)}`,
-      `now ${formatChartValue(present[present.length - 1], unit)}`,
-    ],
-  );
-  const latest = present[present.length - 1];
-  const first = present[0];
-  const diff = latest - first;
-  const arrow = diff > 0 ? "↑" : diff < 0 ? "↓" : "→";
-  return `<div class="oura-week-metric"><span>${escapeHtml(label)}</span><div>${svg}</div><strong>${escapeHtml(formatChartValue(latest, unit))}</strong><em>${arrow} ${escapeHtml(formatChartValue(Math.abs(diff), unit))} / ${present.length}d</em></div>`;
+  const metric = parseWeeklyMetric(text, label, key, color, unit);
+  if (!metric) return "";
+  const labels = weeklyTrendLabels(metric).map((value) => `<span>${escapeHtml(value)}</span>`).join("");
+  return `<div class="oura-week-metric oura-week-metric-${metric.unit === "score" ? "score" : "measure"}"><div class="oura-week-metric-name"><span>${escapeHtml(label)}</span><em>${escapeHtml(weeklyMetricUnitLabel(metric))}</em></div><div class="oura-week-trend-chart">${buildWeeklyTrendSvg(metric, { width: 440, height: 58 })}<div class="oura-week-trend-labels">${labels}</div></div><div class="oura-week-metric-now"><strong>${escapeHtml(formatChartValue(metric.latest, metric.unit))}</strong><em>latest</em></div><div class="oura-week-metric-change"><strong>${escapeHtml(weeklyMetricDelta(metric))}</strong><em>${metric.sampleCount}d</em></div></div>`;
 }
 
 function parseWeeklyDays(text) {

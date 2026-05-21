@@ -1107,23 +1107,154 @@
 
 .oura-week-metric {
   display: grid;
-  grid-template-columns: 72px minmax(140px, 1fr) 62px 78px;
-  gap: 8px;
+  grid-template-columns: 92px minmax(180px, 1fr) 68px 76px;
+  gap: 10px;
   align-items: center;
+  padding: 7px 0;
+  border-top: 1px solid rgba(216, 221, 228, 0.68);
   color: #536273;
   font-size: 11px;
 }
 
-.oura-week-metric em {
+.oura-week-title + .oura-week-metric {
+  border-top: 0;
+}
+
+.oura-week-metric-name,
+.oura-week-metric-now,
+.oura-week-metric-change {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.oura-week-metric-name span {
+  overflow: hidden;
+  color: #24313d;
+  font-weight: 680;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oura-week-metric-name em,
+.oura-week-metric-now em,
+.oura-week-metric-change em {
   color: #687586;
+  font-size: 9px;
   font-style: normal;
+  line-height: 1.1;
+  text-transform: uppercase;
+}
+
+.oura-week-trend-chart {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.oura-week-trend-svg {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.oura-week-score-band-optimal {
+  fill: rgba(58, 143, 122, 0.09);
+}
+
+.oura-week-score-band-good {
+  fill: rgba(39, 120, 157, 0.08);
+}
+
+.oura-week-score-band-fair {
+  fill: rgba(199, 143, 46, 0.10);
+}
+
+.oura-week-score-band-low {
+  fill: rgba(190, 91, 77, 0.08);
+}
+
+.oura-week-trend-grid-v {
+  stroke: rgba(196, 205, 215, 0.44);
+  stroke-dasharray: 1.5 4;
+  stroke-width: 1;
+}
+
+.oura-week-trend-grid-h {
+  stroke: rgba(196, 205, 215, 0.62);
+  stroke-width: 1;
+}
+
+.oura-week-trend-avg-line {
+  stroke: var(--oura-trend-color);
+  stroke-dasharray: 3 4;
+  stroke-opacity: 0.28;
+  stroke-width: 1.25;
+}
+
+.oura-week-trend-line {
+  fill: none;
+  stroke: var(--oura-trend-color);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.35;
+}
+
+.oura-week-trend-dot,
+.oura-week-trend-dot-latest {
+  stroke: var(--oura-trend-color);
+  stroke-width: 1.45;
+}
+
+.oura-week-trend-dot {
+  fill: #fff;
+}
+
+.oura-week-trend-dot-latest {
+  fill: var(--oura-trend-color);
+}
+
+.oura-week-trend-labels {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  color: #687586;
+  font-size: 8.5px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.oura-week-trend-labels span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oura-week-trend-labels span:last-child {
+  color: #445365;
+  font-weight: 650;
   text-align: right;
 }
 
-.oura-week-metric strong {
+.oura-week-metric-now,
+.oura-week-metric-change {
+  text-align: right;
+}
+
+.oura-week-metric-now strong,
+.oura-week-metric-change strong {
   color: #24313d;
   font-size: 12px;
   font-weight: 680;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.oura-week-metric-change strong {
+  color: #445365;
+  font-size: 11px;
 }
 
 .oura-week-chip-row,
@@ -1249,11 +1380,17 @@
 
   .oura-week-metric {
     grid-template-columns: 1fr;
-    gap: 4px;
+    gap: 5px;
   }
 
-  .oura-week-metric em {
+  .oura-week-metric-now,
+  .oura-week-metric-change {
     text-align: left;
+  }
+
+  .oura-week-trend-labels {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    white-space: normal;
   }
 
   .oura-component-stat {
@@ -1320,7 +1457,7 @@
 
   .oura-week-metric {
     grid-template-columns: 1fr;
-    gap: 4px;
+    gap: 5px;
   }
 
   .oura-week-sleep-plot {
@@ -1342,7 +1479,8 @@
     right: 24%;
   }
 
-  .oura-week-metric em {
+  .oura-week-metric-now,
+  .oura-week-metric-change {
     text-align: left;
   }
 }
