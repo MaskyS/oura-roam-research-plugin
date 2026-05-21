@@ -31,7 +31,6 @@ const MAX_BACKFILL_DAYS = 730;
 const OURA_FETCH_CHUNK_DAYS = 30;
 const HEARTBEAT_STALE_MS = 6 * 60 * 1000;
 const SYNC_TICK_MS = 60 * 1000;
-const SUMMARY_LAYOUT_VERSION = 6;
 const WEEKLY_SLEEP_AXIS_START_MIN = 18 * 60;
 const WEEKLY_SLEEP_AXIS_END_MIN = 34 * 60;
 const ROAM_MUTATION_WINDOW_MS = 60_000;
@@ -127,7 +126,6 @@ const runtime = {
   summaryNavKeyHandler: null,
   slashLabels: [],
   registeredCallout: false,
-  styleEl: null,
   mutationCount: 0,
   mutationTimestamps: [],
   dnpObserverTimer: null,
@@ -154,8 +152,6 @@ const CHIP_BASELINE_KEYS = {
   Steps: "steps",
 };
 
-const BUNDLED_EXTENSION_CSS = "";
-
 const log = (...args) => console.log(LOG_PREFIX, ...args);
 const warn = (...args) => console.warn(LOG_PREFIX, ...args);
 const err = (...args) => console.error(LOG_PREFIX, ...args);
@@ -174,17 +170,15 @@ function getReactRuntime() {
   return { React, ReactDOM };
 }
 
-function reactView(render, fallbackHtml) {
-  return { render, fallbackHtml };
+function reactView(render) {
+  return { render };
 }
 
 function isReactView(view) {
   return view && typeof view === "object" && typeof view.render === "function";
 }
 
-function htmlFromView(view) {
-  return isReactView(view) ? view.fallbackHtml : view;
-}
+const VISUALIZATION_LOADING_FALLBACK = '<div class="oura-component-fallback">Loading Oura visualization…</div>';
 
 function renderReactView(el, view) {
   if (!isReactView(view)) return false;
@@ -300,23 +294,6 @@ function showStatusMessage(message, type = "info") {
 
 function isBrowserOffline() {
   return typeof navigator !== "undefined" && navigator.onLine === false;
-}
-
-function injectExtensionCss() {
-  if (!BUNDLED_EXTENSION_CSS.trim()) return;
-  const id = "oura-roam-extension-css";
-  document.getElementById(id)?.remove();
-  const style = document.createElement("style");
-  style.id = id;
-  style.textContent = BUNDLED_EXTENSION_CSS;
-  document.head.appendChild(style);
-  runtime.styleEl = style;
-}
-
-function removeExtensionCss() {
-  runtime.styleEl?.remove();
-  document.getElementById("oura-roam-extension-css")?.remove();
-  runtime.styleEl = null;
 }
 
 function sleep(ms) {
@@ -784,18 +761,6 @@ function formatWeeklyDateLabel(dayISO) {
   const d = dateFromISODate(dayISO);
   if (!d) return dayISO;
   return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
-}
-
-async function cleanupLegacyDnpAffordances(dayISO) {
-  const dateToPageTitle = window.roamAlphaAPI?.util?.dateToPageTitle;
-  const dnpTitle = roamPageTitleFromISO(dayISO, dateToPageTitle);
-  const pageUid = getPageUidByTitle(dnpTitle);
-  if (!pageUid) return;
-  for (const node of getBasicTreeByParentUid(pageUid)) {
-    if (hasDotClassTag(node.text || "", "oura-dnp-affordances")) {
-      await deleteBlockByUid(node.uid);
-    }
-  }
 }
 
 async function ensureDayViews(dayRootUid, dayISO) {
@@ -1315,7 +1280,6 @@ async function syncOura(extensionAPI, options = {}) {
         await ensureDayViews(dayBlockUid, dayISO);
         const summaryUid = findManagedChildUid(dayBlockUid, "Daily summary", dayISO) || dayBlockUid;
         await ensureEmbedOnDNP(dayISO, { summaryUid, dayRootUid: dayBlockUid }, settings);
-        await cleanupLegacyDnpAffordances(dayISO);
         written += 1;
       } catch (e) {
         failed += 1;
@@ -1426,7 +1390,6 @@ function cleanupVisualizations() {
 function renderOuraVisualizations() {
   renderSummaryVisualizations();
   renderSectionSummaryVisualizations();
-  renderSleepStageVisualizations();
   renderTrendVisualizations();
   renderHeartRateVisualizations();
   renderActivityLoadVisualizations();
@@ -1480,16 +1443,10 @@ function shouldSkipNestedSummaryViz(container, marker) {
 function renderWeeklySurfaceVisualizations() {
   selectOuraBlocks("oura-week-summary").forEach((container) => {
     const text = blockText(container);
-    const sections = [
-      weeklyTrendsHtml(text),
-      weeklySleepTimingHtml(text),
-      weeklyDriverContextHtml(text),
-    ].filter(Boolean);
-    if (sections.length === 0) return;
-    const html = `<div class="oura-week-report">${sections.join("")}</div>`;
     const model = buildWeeklyReportModel(text);
+    if (!model.sleepRows?.length && !Object.values(model.metrics).some(Boolean) && !model.drivers.length && !model.events.length) return;
     const signature = JSON.stringify(model);
-    mountVisualization(container, "week-summary", signature, buildWeeklyReportView(model, html));
+    mountVisualization(container, "week-summary", signature, buildWeeklyReportView(model));
   });
 }
 
@@ -1523,8 +1480,8 @@ function buildWeeklyReportModel(text) {
   return { sleepRows, sleepSummary, metrics, drivers, events };
 }
 
-function buildWeeklyReportView(model, fallbackHtml) {
-  return reactView((React) => WeeklyReportComponent(React, model), fallbackHtml);
+function buildWeeklyReportView(model) {
+  return reactView((React) => WeeklyReportComponent(React, model));
 }
 
 function WeeklyReportComponent(React, model) {
@@ -1826,54 +1783,6 @@ function pageLinkRoamString(label) {
   return clean ? `[[${clean}]]` : "";
 }
 
-function weeklySleepTimingHtml(text) {
-  const days = parseWeeklyDays(text);
-  const windows = parseWeeklySleepWindows(text);
-  const minutes = parseWeeklySleepMinutes(text);
-  if (windows.length === 0 && minutes.asleep.length === 0) return "";
-  const sleepRows = windows.length > 0 ? windows.map((window, idx) => ({
-    dayISO: days[idx] || null,
-    label: days[idx] ? shortDateLabel(days[idx]) : `Day ${idx + 1}`,
-    window,
-    asleepMinutes: window && Number.isFinite(minutes.asleep[idx]) ? minutes.asleep[idx] : null,
-  })) : [];
-  const summary = weeklySleepSummary(sleepRows);
-  const rows = weeklySleepPlotHtml(sleepRows, summary) + weeklySleepSummaryHtml(summary);
-  return `<section class="oura-week-section"><div class="oura-week-title">Sleep timing</div>${rows}</section>`;
-}
-
-function weeklyTrendsHtml(text) {
-  const rows = [
-    weeklyMetricRow(text, "Sleep", "sleep_score", "#3a8f7a", "score"),
-    weeklyMetricRow(text, "Readiness", "readiness_score", "#27789d", "score"),
-    weeklyMetricRow(text, "Activity", "activity_score", "#c87a3d", "score"),
-    weeklyMetricRow(text, "HRV", "hrv", "#7e67c5", "ms"),
-    weeklyMetricRow(text, "RHR", "rhr", "#d46f2c", "bpm"),
-  ].filter(Boolean).join("");
-  return rows ? `<section class="oura-week-section"><div class="oura-week-title">Weekly trends</div>${rows}</section>` : "";
-}
-
-function weeklyDriverContextHtml(text) {
-  const drivers = parseWeeklyDriverCounts(text).slice(0, 5);
-  const events = parseWeeklyContextEvents(text).slice(0, 5);
-  if (drivers.length === 0 && events.length === 0) return "";
-  const driverHtml = drivers.length
-    ? `<div class="oura-week-chip-row">${drivers.map(([label, count]) => `<span>${escapeHtml(label)} <strong>${count}</strong></span>`).join("")}</div>`
-    : "";
-  const eventHtml = events.length
-    ? `<div class="oura-week-events">${events.map(([day, labels]) => `<span><em>${escapeHtml(shortDateLabel(day))}</em>${labels.map(escapeHtml).join(" / ")}</span>`).join("")}</div>`
-    : "";
-  const title = drivers.length ? "Most frequent low contributors" : "Context";
-  return `<section class="oura-week-section"><div class="oura-week-title">${title}</div>${driverHtml}${eventHtml ? `${drivers.length ? `<div class="oura-week-title oura-week-subtitle">Context</div>` : ""}${eventHtml}` : ""}</section>`;
-}
-
-function weeklyMetricRow(text, label, key, color, unit) {
-  const metric = parseWeeklyMetric(text, label, key, color, unit);
-  if (!metric) return "";
-  const labels = weeklyTrendLabels(metric).map((value) => `<span>${escapeHtml(value)}</span>`).join("");
-  return `<div class="oura-week-metric oura-week-metric-${metric.unit === "score" ? "score" : "measure"}"><div class="oura-week-metric-name"><span>${escapeHtml(label)}</span><em>${escapeHtml(weeklyMetricUnitLabel(metric))}</em></div><div class="oura-week-trend-chart">${buildWeeklyTrendSvg(metric, { width: 440, height: 58 })}<div class="oura-week-trend-labels">${labels}</div></div><div class="oura-week-metric-now"><strong>${escapeHtml(formatChartValue(metric.latest, metric.unit))}</strong><em>latest</em></div><div class="oura-week-metric-change"><strong>${escapeHtml(weeklyMetricDelta(metric))}</strong><em>${metric.sampleCount}d</em></div></div>`;
-}
-
 function parseWeeklyDays(text) {
   const line = text.match(/days::?\s*([0-9,\-\s]+)/i)?.[1] || "";
   return line.split(",").map((s) => s.trim()).filter(Boolean);
@@ -1987,36 +1896,6 @@ function weeklySleepAriaLabel(rows, summary) {
   return `${intro} ${entries}`.trim();
 }
 
-function weeklySleepPlotHtml(rows, summary) {
-  if (!rows?.length) return "";
-  const ticks = weeklySleepScaleTicks();
-  const style = `--oura-week-day-count:${rows.length}`;
-  const axis = `<div class="oura-week-sleep-axis" aria-hidden="true">${ticks.map((tick) => `<span${tick.midnight ? ` class="oura-week-scale-midnight"` : ""} style="top:${tick.pct.toFixed(2)}%">${escapeHtml(tick.label)}</span>`).join("")}</div>`;
-  const dayRow = `<div class="oura-week-sleep-day-row">${rows.map((row) => `<span>${escapeHtml(row.label)}</span>`).join("")}</div>`;
-  const grid = ticks.map((tick) => `<span class="oura-week-sleep-gridline${tick.midnight ? " oura-week-sleep-gridline-midnight" : ""}" style="top:${tick.pct.toFixed(2)}%"></span>`).join("");
-  const band = summary?.typicalWindow
-    ? `<div class="oura-week-sleep-typical-band" style="top:${summary.typicalWindow.top.toFixed(2)}%;height:${summary.typicalWindow.height.toFixed(2)}%" title="Median in-bed window ${escapeHtml(summary.typicalWindow.startLabel)}-${escapeHtml(summary.typicalWindow.endLabel)}"></div>`
-    : "";
-  const columns = rows.map((row) => {
-    if (!row.window) return `<div class="oura-week-sleep-column oura-week-sleep-column-empty"><span>—</span></div>`;
-    const title = escapeHtml(weeklySleepTooltip(row));
-    return `<div class="oura-week-sleep-column"><i style="top:${row.window.top.toFixed(2)}%;height:${row.window.height.toFixed(2)}%" title="${title}" aria-label="${title}"></i></div>`;
-  }).join("");
-  const durations = `<div class="oura-week-sleep-duration-row">${rows.map((row) => `<span>${row.window && Number.isFinite(row.asleepMinutes) ? escapeHtml(fmtSecondsAsDuration(row.asleepMinutes * 60)) : "—"}</span>`).join("")}</div>`;
-  return `<div class="oura-week-sleep-plot" style="${style}" role="img" aria-label="${escapeHtml(weeklySleepAriaLabel(rows, summary))}">${axis}<div class="oura-week-sleep-chart">${dayRow}<div class="oura-week-sleep-body">${grid}${band}${columns}</div>${durations}</div></div>`;
-}
-
-function weeklySleepSummaryHtml(summary) {
-  if (!summary) return "";
-  const items = [
-    summary.avgAsleep ? ["Avg asleep", summary.avgAsleep] : null,
-    summary.bedRange ? ["Bed range", summary.bedRange] : null,
-    summary.wakeRange ? ["Wake range", summary.wakeRange] : null,
-  ].filter(Boolean);
-  if (!items.length) return "";
-  return `<div class="oura-week-sleep-summary">${items.map(([label, value]) => `<span><em>${escapeHtml(label)}</em><strong>${escapeHtml(value)}</strong></span>`).join("")}</div>`;
-}
-
 function clockMinutes(label) {
   const m = String(label).match(/^(\d{1,2}):(\d{2})$/);
   if (!m) return null;
@@ -2074,8 +1953,8 @@ function renderSummaryVisualizations() {
       pending.length > 0 ? `${pending.length} pending: ${pending.join(", ")}` : null,
     ].filter(Boolean);
     const dayISO = findDayISOForRenderedBlock(container) || findDayISOBySummarySourceText(text);
-    const signature = JSON.stringify({ layout: SUMMARY_LAYOUT_VERSION, model, footerParts });
-    mountVisualization(container, "summary", signature, buildDailyReportView(model, footerParts), { dayISO });
+    const signature = JSON.stringify({ model, footerParts, dayISO });
+    mountVisualization(container, "summary", signature, buildDailyReportView(model, footerParts, dayISO), { dayISO });
   });
 }
 
@@ -2086,7 +1965,7 @@ function buildDailyReportModel(text, showPending) {
   const stats = parseSummaryStats(text, baselines);
   const scoreByLabel = Object.fromEntries(scores.map((s) => [s.label, s]));
   const statByLabel = Object.fromEntries(stats.map((s) => [s.label, s]));
-  const sleepWindow = parseSleepWindow(text);
+  const sleepWindow = normalizeSleepWindow(parseSleepWindow(text));
   const phase = parseSummaryPhase(text);
   const ranges = parseSummaryRanges(text);
   const drivers = parseDailyDrivers(text);
@@ -2112,27 +1991,72 @@ function buildDailyReportModel(text, showPending) {
   };
 }
 
-function buildDailyReportHtml(model, footerParts) {
-  return `<div class="oura-daily-report">${[
-    buildScoreStripHtml(model, footerParts),
-    buildSleepModuleHtml(model),
-    buildRecoveryActivityBandHtml(model),
-  ].filter(Boolean).join("")}</div>`;
+function normalizeSleepWindow(row) {
+  if (!row) return null;
+  const out = { ...row };
+  if (out.efficiency != null) {
+    const n = Number(out.efficiency);
+    out.efficiency = Number.isFinite(n) ? Math.round(n) : null;
+  }
+  return out;
 }
 
-function buildDailyReportView(model, footerParts) {
-  return reactView(
-    (React) => DailyReportComponent(React, { model, footerParts }),
-    buildDailyReportHtml(model, footerParts),
-  );
+function buildDailyReportView(model, footerParts, dayISO) {
+  return reactView((React) => DailyReportComponent(React, { model, footerParts, dayISO }));
 }
 
-function DailyReportComponent(React, { model, footerParts }) {
+function readExpandedState(dayISO) {
+  if (!dayISO || typeof window === "undefined") return false;
+  try {
+    return window.localStorage?.getItem(`oura.summary.expanded.${dayISO}`) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeExpandedState(dayISO, value) {
+  if (!dayISO || typeof window === "undefined") return;
+  try {
+    window.localStorage?.setItem(`oura.summary.expanded.${dayISO}`, value ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+}
+
+function toggleDailyReportExpanded(rootEl, dayISO) {
+  if (!rootEl) return;
+  const next = rootEl.dataset.mode !== "expanded";
+  rootEl.dataset.mode = next ? "expanded" : "compact";
+  writeExpandedState(dayISO, next);
+  const trigger = rootEl.querySelector(".oura-sleep-snapshot");
+  if (trigger) trigger.setAttribute("aria-expanded", next ? "true" : "false");
+  const arrow = rootEl.querySelector(".oura-snapshot-disclosure i");
+  if (arrow) arrow.textContent = next ? "⌃" : "⌄";
+  const label = rootEl.querySelector(".oura-snapshot-disclosure em");
+  if (label) label.textContent = next ? "Hide stages" : "Show stages";
+}
+
+function DailyReportComponent(React, { model, footerParts, dayISO }) {
   const h = React.createElement;
-  return h("div", { className: "oura-daily-report" }, [
-    ScoreStripComponent(React, { model, statusParts: footerParts }),
-    SleepModuleComponent(React, { model }),
-    RecoveryActivityBandComponent(React, { model }),
+  const expanded = readExpandedState(dayISO);
+  const handleToggle = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const root = event.currentTarget.closest(".oura-daily-report");
+    toggleDailyReportExpanded(root, dayISO);
+  };
+  return h("div", {
+    className: "oura-daily-report",
+    "data-mode": expanded ? "expanded" : "compact",
+  }, [
+    ScoreStripComponent(React, { model, statusParts: footerParts, key: "scores" }),
+    SleepSnapshotComponent(React, { model, expanded, onToggle: handleToggle, key: "snapshot" }),
+    h("hr", { className: "oura-region-divider", key: "divider" }),
+    SleepArchitectureComponent(React, { model, key: "architecture" }),
+    h("div", { className: "oura-bottom-band", key: "band" }, [
+      OutlookComponent(React, { model, key: "outlook" }),
+      ActivityFooterComponent(React, { model, key: "activity" }),
+    ].filter(Boolean)),
   ].filter(Boolean));
 }
 
@@ -2143,20 +2067,18 @@ function summaryNavData(target) {
   };
 }
 
-function ScoreStripComponent(React, { model, statusParts = [] }) {
+function ScoreStripComponent(React, { model, statusParts }) {
   const h = React.createElement;
   const items = [
-    SummaryScoreItemComponent(React, { label: "Sleep", score: model.sleepScore, showPending: model.showPending }),
-    SummaryScoreItemComponent(React, { label: "Readiness", score: model.readiness, showPending: model.showPending }),
-    SummaryScoreItemComponent(React, { label: "Activity", score: model.activityScore, showPending: model.showPending }),
+    SummaryScoreItemComponent(React, { label: "Sleep", score: model.sleepScore, showPending: model.showPending, key: "sleep" }),
+    SummaryScoreItemComponent(React, { label: "Readiness", score: model.readiness, showPending: model.showPending, key: "readiness" }),
+    SummaryScoreItemComponent(React, { label: "Activity", score: model.activityScore, showPending: model.showPending, key: "activity" }),
   ].filter(Boolean);
   if (items.length === 0) return null;
-  const status = statusParts.length > 0
-    ? h("div", { className: "oura-score-strip-status" }, statusParts.join(" · "))
-    : null;
+  const status = (statusParts || []).filter(Boolean).join(" · ");
   return h("section", { className: "oura-score-strip" }, [
-    h("div", { className: "oura-score-strip-items" }, items),
-    status,
+    h("div", { className: "oura-score-strip-items", key: "items" }, items),
+    status ? h("span", { className: "oura-score-strip-status", key: "status" }, status) : null,
   ].filter(Boolean));
 }
 
@@ -2166,24 +2088,28 @@ function SummaryScoreItemComponent(React, { label, score, showPending }) {
     return showPending
       ? h("button", {
           type: "button",
-          className: "oura-score-strip-item oura-score-strip-pending oura-summary-nav",
+          className: "oura-score-strip-item oura-stat-tile oura-score-strip-pending oura-summary-nav",
           ...summaryNavData(label),
         }, [
-          h("em", null, hText(React, label)),
-          h("strong", null, "--"),
-          h("small", null, "Pending"),
+          h("em", { className: "oura-tile-label" }, hText(React, label)),
+          h("div", { className: "oura-tile-value" }, [
+            h("strong", null, "--"),
+            h("small", null, "Pending"),
+          ]),
         ])
       : null;
   }
   const tier = score.tier || scoreTier(score.value);
   return h("button", {
     type: "button",
-    className: `oura-score-strip-item oura-score-strip-${tier} oura-summary-nav`,
+    className: `oura-score-strip-item oura-stat-tile oura-score-strip-${tier} oura-summary-nav`,
     ...summaryNavData(label),
   }, [
-    h("em", null, hText(React, label)),
-    h("strong", null, score.value),
-    h("small", null, tierLabel(tier)),
+    h("em", { className: "oura-tile-label" }, hText(React, label)),
+    h("div", { className: "oura-tile-value" }, [
+      h("strong", null, score.value),
+      h("small", null, tierLabel(tier)),
+    ]),
   ]);
 }
 
@@ -2212,35 +2138,110 @@ function ScoreRangeComponent(React, { value, range, className }) {
   return className ? h("div", { className }, content) : content;
 }
 
-function SleepModuleComponent(React, { model }) {
-  const h = React.createElement;
+function sleepSnapshotParts(model) {
   const phase = model.phase;
   const sleepWindow = model.sleepWindow || {};
   const phaseAsleep = phase ? asleepDurationFromPhase(phase) : null;
-  const duration = sleepWindow.asleep || phaseAsleep || null;
-  const headline = duration || (model.sleepScore?.present ? `Score ${model.sleepScore.value}` : null);
+  const asleep = sleepWindow.asleep || phaseAsleep || null;
+  const start = sleepWindow.start || null;
+  const end = sleepWindow.end || null;
+  return { asleep, start, end };
+}
+
+function SleepSnapshotComponent(React, { model, expanded, onToggle }) {
+  const h = React.createElement;
+  const { asleep, start, end } = sleepSnapshotParts(model);
+  const range = start && end;
+  if (!asleep && !range && !model.showPending) return null;
+  const arrow = expanded ? "⌃" : "⌄";
+  const detailLabel = expanded ? "Hide stages" : "Show stages";
+  const hasData = Boolean(asleep || range);
+  const isToday = model.showPending;
+  let emptyMessage;
+  if (model.sleepScore?.present) {
+    emptyMessage = "Sleep stages unavailable";
+  } else if (isToday) {
+    emptyMessage = "Last night not synced yet";
+  } else {
+    emptyMessage = "No sleep recorded";
+  }
+  const rangeContent = range
+    ? [
+        start,
+        h("span", { className: "oura-snapshot-arrow", "aria-hidden": true, key: "arrow" }, " → "),
+        end,
+      ]
+    : ["—"];
+  const body = hasData
+    ? [
+        h("div", { className: "oura-snapshot-window oura-stat-tile", key: "window" }, [
+          h("em", { className: "oura-tile-label" }, "Slept"),
+          h("strong", { className: "oura-snapshot-window-value" }, rangeContent),
+        ]),
+        h("div", { className: "oura-snapshot-asleep oura-stat-tile", "data-empty": asleep ? "false" : "true", key: "asleep" }, [
+          h("em", { className: "oura-tile-label" }, "Asleep"),
+          h("strong", null, asleep || "—"),
+        ]),
+      ].filter(Boolean)
+    : [h("span", { className: "oura-snapshot-empty", key: "empty" }, emptyMessage)];
+  return h("button", {
+    type: "button",
+    className: "oura-sleep-snapshot",
+    "aria-expanded": expanded ? "true" : "false",
+    title: detailLabel,
+    onClick: onToggle,
+  }, [
+    ...body,
+    h("span", { className: "oura-snapshot-disclosure", "aria-hidden": true, key: "disclosure" }, [
+      h("em", null, detailLabel),
+      h("i", null, arrow),
+    ]),
+  ].filter(Boolean));
+}
+
+function SleepArchitectureComponent(React, { model }) {
+  const h = React.createElement;
+  const phase = model.phase;
+  const sleepWindow = model.sleepWindow || {};
   const inBed = sleepWindow.in_bed || null;
-  if (!headline && !phase && !model.showPending) return null;
+  const efficiency = Number.isFinite(Number(sleepWindow.efficiency)) ? Math.round(Number(sleepWindow.efficiency)) : null;
+  const subtitleParts = [
+    inBed ? `${inBed} in bed` : null,
+    efficiency != null ? `${efficiency}% efficient` : null,
+  ].filter(Boolean);
   const sleepTimeline = phase
     ? SleepTimelineComponent(React, { phase, start: sleepWindow.start, end: sleepWindow.end, className: "oura-sleep-chart", width: 640, height: 32, includeTotals: true })
     : null;
+  const physiologyStats = [model.hrv, model.rhr].filter((s) => s?.present);
+  const physiologyRow = physiologyStats.length
+    ? h("div", { className: "oura-architecture-physiology" }, physiologyStats.map((stat) => {
+        const { number, unit } = splitNumericValue(stat.value);
+        const delta = stat.delta && stat.delta.diff !== 0
+          ? h("small", { title: "vs 7-day average" }, formatPlainDelta(stat.delta))
+          : null;
+        return h("div", { className: "oura-stat-tile", key: stat.label }, [
+          h("em", { className: "oura-tile-label" }, stat.label),
+          h("div", { className: "oura-tile-value" }, [
+            h("strong", null, number),
+            unit ? h("span", { className: "oura-tile-unit" }, unit) : null,
+            delta,
+          ].filter(Boolean)),
+        ]);
+      }))
+    : null;
+  if (!sleepTimeline && subtitleParts.length === 0 && !physiologyRow && !model.showPending) return null;
   return h("section", {
-    className: "oura-sleep-module oura-summary-nav-surface",
+    className: "oura-sleep-architecture oura-summary-nav-surface",
     role: "button",
     tabIndex: 0,
     ...summaryNavData("Sleep"),
   }, [
-    h("div", { className: "oura-module-header" }, [
-      h("div", null, [
-        h("span", { className: "oura-kicker" }, "Sleep"),
-        h("strong", null, `${headline || "Pending"}${duration ? " asleep" : ""}`),
-      ]),
-      h("div", { className: "oura-sleep-meta" }, [
-        inBed ? h("span", null, `${inBed} in bed`) : null,
-      ].filter(Boolean)),
-    ]),
+    subtitleParts.length
+      ? h("div", { className: "oura-architecture-subtitle" }, subtitleParts.join(" · "))
+      : null,
     sleepTimeline || h("div", { className: "oura-empty-chart" }, model.sleepScore?.present ? "Waiting for sleep stages" : "Waiting for sleep data"),
-  ]);
+    physiologyRow,
+  ].filter(Boolean));
 }
 
 function RawHtmlComponent(React, tag, props, html) {
@@ -2291,141 +2292,154 @@ function StageTotalsComponent(React, { phase }) {
   )));
 }
 
-function RecoveryActivityBandComponent(React, { model }) {
-  const h = React.createElement;
-  const recovery = RecoveryComponent(React, { model });
-  const activity = ActivitySummaryComponent(React, { model });
-  if (!recovery && !activity) return null;
-  return h("section", { className: "oura-context-band" }, [recovery, activity].filter(Boolean));
-}
-
-function RecoveryComponent(React, { model }) {
+function RecoveryPhysiologyComponent(React, { model }) {
   const h = React.createElement;
   const stats = [model.hrv, model.rhr].filter((s) => s?.present || model.showPending);
   if (stats.length === 0) return null;
   return h("div", {
-    className: "oura-recovery-row oura-summary-nav-surface",
+    className: "oura-recovery-line oura-summary-nav-surface",
     role: "button",
     tabIndex: 0,
     ...summaryNavData("Readiness"),
   }, [
-    h("span", { className: "oura-row-label" }, "Recovery physiology"),
-    ...stats.map((stat) => {
+    h("span", { className: "oura-kicker" }, "Recovery physiology"),
+    h("div", { className: "oura-recovery-stats" }, stats.map((stat) => {
       if (!stat.present) {
-        return h("button", { type: "button", className: "oura-recovery-metric oura-metric-pending oura-summary-nav", ...summaryNavData("Sleep"), key: stat.label }, [
+        return h("span", { className: "oura-recovery-stat oura-metric-pending", key: stat.label }, [
           h("em", null, hText(React, stat.label)),
           h("strong", null, "—"),
         ]);
       }
-      const delta = stat.delta ? h("small", null, `${formatPlainDelta(stat.delta)} vs 7d`) : null;
-      return h("button", { type: "button", className: "oura-recovery-metric oura-summary-nav", ...summaryNavData("Sleep"), key: stat.label }, [
+      const { number, unit } = splitNumericValue(stat.value);
+      const delta = stat.delta && stat.delta.diff !== 0
+        ? h("small", { title: "vs 7-day average" }, formatPlainDelta(stat.delta))
+        : null;
+      return h("span", { className: "oura-recovery-stat", key: stat.label }, [
         h("em", null, hText(React, stat.label)),
-        h("strong", null, hText(React, stat.value)),
+        h("strong", null, number),
+        unit ? h("span", { className: "oura-recovery-unit" }, unit) : null,
         delta,
-      ]);
-    }),
+      ].filter(Boolean));
+    })),
   ]);
 }
 
-function ActivitySummaryComponent(React, { model }) {
+function OutlookComponent(React, { model }) {
+  const h = React.createElement;
+  const r = model.readiness;
+  if (!r?.present && !model.showPending) return null;
+  const tier = r?.present ? (r.tier || scoreTier(r.value)) : null;
+  const range = model.readinessRange;
+  const limiting = pickLimitingDrivers(model.drivers, "Readiness", tier);
+  const rangeNode = r?.present
+    ? ScoreRangeComponent(React, { value: r.value, range, className: "oura-outlook-range" })
+    : null;
+  const rangeMeta = range
+    ? h("span", { className: "oura-outlook-range-meta" }, `${rangeKindLabel(range)} ${range.low}–${range.high}`)
+    : (r?.present && r.delta && r.delta.diff !== 0
+      ? h("span", { className: "oura-outlook-range-meta", title: "vs 7-day average" }, formatPlainDelta(r.delta))
+      : null);
+  return h("section", {
+    className: "oura-outlook oura-stat-tile oura-summary-nav-surface",
+    role: "button",
+    tabIndex: 0,
+    ...summaryNavData("Readiness"),
+  }, [
+    h("em", { className: "oura-tile-label" }, "Outlook"),
+    h("div", { className: "oura-tile-value" }, [
+      r?.present
+        ? h("strong", { className: "oura-outlook-number" }, String(r.value))
+        : h("strong", { className: "oura-outlook-number" }, "—"),
+      tier
+        ? h("span", { className: `oura-outlook-tier oura-tier-${tier}` }, tierLabel(tier))
+        : (r?.present ? null : h("span", { className: "oura-outlook-tier oura-tier-pending" }, "Pending")),
+      rangeMeta,
+    ].filter(Boolean)),
+    rangeNode,
+    limiting.length
+      ? h("div", { className: "oura-outlook-limiters", title: "Lowest Oura contributor scores for the day" }, [
+          h("em", null, "Limited by"),
+          h("span", null, limiting.map((d) => d.label).join(" · ")),
+        ])
+      : null,
+  ].filter(Boolean));
+}
+
+function ActivityFooterComponent(React, { model }) {
   const h = React.createElement;
   const activity = model.activity || {};
-  const score = model.activityScore;
   const stepsRaw = activity.steps ?? model.steps?.raw;
-  const scoreValue = activity.score ?? score?.value;
   const active = activity.active_kcal;
   const target = activity.target_kcal;
-  if (![stepsRaw, scoreValue, active, target].some((v) => v != null) && !model.showPending) return null;
-  const steps = Number.isFinite(Number(stepsRaw)) ? `${Math.round(Number(stepsRaw)).toLocaleString("en-US")} steps` : "Steps pending";
-  const progress = Number.isFinite(Number(active)) && Number.isFinite(Number(target)) && Number(target) > 0
-    ? [
-        h("div", { className: "oura-activity-progress" }, h("span", { style: { width: `${clamp((Number(active) / Number(target)) * 100, 0, 100).toFixed(1)}%` } })),
-        h("small", null, `${Math.round(Number(active))}/${Math.round(Number(target))} kcal`),
-      ]
-    : [];
-  return h("button", { type: "button", className: "oura-activity-row oura-summary-nav", ...summaryNavData("Activity") }, [
-    h("span", { className: "oura-row-label" }, "Activity today"),
-    h("strong", null, steps),
-    ...progress,
-  ]);
+  if (![stepsRaw, active, target].some((v) => v != null) && !model.showPending) return null;
+  const stepsNumber = Number.isFinite(Number(stepsRaw))
+    ? formatStepsCompact(Number(stepsRaw))
+    : null;
+  const hasProgress = Number.isFinite(Number(active)) && Number.isFinite(Number(target)) && Number(target) > 0;
+  const pct = hasProgress ? clamp((Number(active) / Number(target)) * 100, 0, 100) : null;
+  return h("button", {
+    type: "button",
+    className: "oura-activity-footer oura-stat-tile oura-summary-nav",
+    ...summaryNavData("Activity"),
+  }, [
+    h("em", { className: "oura-tile-label" }, "Activity"),
+    h("div", { className: "oura-tile-value" }, [
+      stepsNumber
+        ? h("strong", null, stepsNumber)
+        : h("strong", null, "—"),
+      h("span", { className: "oura-tile-unit" }, "steps"),
+      hasProgress ? h("span", { className: "oura-activity-kcal" }, `${Math.round(Number(active))}/${Math.round(Number(target))} kcal`) : null,
+    ].filter(Boolean)),
+    hasProgress
+      ? h("div", { className: "oura-activity-progress-row" }, [
+          h("div", { className: "oura-activity-progress", "aria-hidden": true }, h("span", { style: { width: `${pct.toFixed(1)}%` } })),
+          h("span", { className: "oura-activity-pct" }, `${Math.round(pct)}%`),
+        ])
+      : null,
+  ].filter(Boolean));
 }
 
-function buildReadinessHeaderHtml(model) {
-  const r = model.readiness;
-  if (!r?.present && !model.showPending) return "";
-  if (!r?.present) {
-    return `<div class="oura-readiness-header oura-readiness-pending"><div><span class="oura-kicker">Readiness</span><strong>Pending</strong></div><span class="oura-readiness-context">Waiting for Oura</span></div>`;
+function CardFooterComponent(React, { footerParts }) {
+  const h = React.createElement;
+  const status = (footerParts || []).filter(Boolean).join(" · ");
+  if (!status) return null;
+  return h("div", { className: "oura-card-footer" }, status);
+}
+
+function formatStepsCompact(value) {
+  if (!Number.isFinite(value)) return "—";
+  try {
+    const compact = new Intl.NumberFormat("en-US", {
+      notation: "compact",
+      maximumFractionDigits: 1,
+    }).format(value);
+    return compact.toLowerCase().replace(/\.0(?=[a-z])/, "");
+  } catch {
+    return Math.round(value).toLocaleString("en-US");
   }
-  const tier = r.tier || scoreTier(r.value);
-  const label = tierLabel(tier);
-  const delta = r.delta ? `vs 7d avg ${formatPlainDelta(r.delta)}` : "";
-  const rangeHtml = buildScoreRangeHtml(r.value, model.readinessRange);
-  const context = model.readinessRange
-    ? `${rangeKindLabel(model.readinessRange)} ${model.readinessRange.low}-${model.readinessRange.high}`
-    : delta;
-  return `<div class="oura-readiness-header"><div><span class="oura-kicker">Readiness</span><strong>${r.value}</strong><span class="oura-status-label">${escapeHtml(label)}</span></div>${context ? `<span class="oura-readiness-context">${escapeHtml(context)}</span>` : ""}${rangeHtml}</div>`;
 }
 
-function buildScoreRangeHtml(value, range) {
-  if (!range || !Number.isFinite(value)) return "";
-  const low = clamp(range.low, 0, 100);
-  const high = clamp(range.high, 0, 100);
-  const marker = clamp(value, 0, 100);
-  const fillLeft = Math.min(low, high);
-  const fillWidth = Math.max(2, Math.abs(high - low));
-  return `<div class="oura-score-range-wrap"><div class="oura-score-range" aria-label="${escapeHtml(rangeKindLabel(range))} ${range.low} to ${range.high}; current ${value}"><span class="oura-score-range-band" style="left:${fillLeft}%;width:${fillWidth}%"></span><span class="oura-score-range-median" style="left:${clamp(range.median ?? value, 0, 100)}%"></span><span class="oura-score-range-marker" style="left:${marker}%"></span></div><div class="oura-score-range-labels"><span>${escapeHtml(String(range.low))}</span><span>${escapeHtml(String(range.high))}</span></div></div>`;
+function splitNumericValue(value) {
+  if (value == null) return { number: "—", unit: null };
+  const str = String(value).trim();
+  const match = str.match(/^(-?[0-9.,]+)\s+(.+)$/);
+  if (match) return { number: match[1], unit: match[2] };
+  return { number: str, unit: null };
 }
 
-function buildScoreStripHtml(model, statusParts = []) {
-  const items = [
-    summaryScoreItem("Sleep", model.sleepScore, model.showPending),
-    summaryScoreItem("Readiness", model.readiness, model.showPending),
-    summaryScoreItem("Activity", model.activityScore, model.showPending),
-  ].filter(Boolean);
-  if (items.length === 0) return "";
-  const statusHtml = statusParts.length > 0 ? `<div class="oura-score-strip-status">${escapeHtml(statusParts.join(" · "))}</div>` : "";
-  return `<section class="oura-score-strip"><div class="oura-score-strip-items">${items.join("")}</div>${statusHtml}</section>`;
-}
-
-function summaryScoreItem(label, score, showPending) {
-  const target = summaryTargetAttr(label);
-  if (!score?.present) {
-    return showPending ? `<button type="button" class="oura-score-strip-item oura-score-strip-pending oura-summary-nav" ${target}><em>${escapeHtml(label)}</em><strong>--</strong><small>Pending</small></button>` : "";
+function pickLimitingDrivers(drivers, group, tier) {
+  if (!Array.isArray(drivers) || drivers.length === 0) return [];
+  if (tier !== "fair" && tier !== "pay-attention") return [];
+  const seen = new Set();
+  const picks = [];
+  for (const d of drivers) {
+    if (!d || d.group !== group) continue;
+    if (seen.has(d.label)) continue;
+    seen.add(d.label);
+    picks.push(d);
+    if (picks.length >= 2) break;
   }
-  const tier = score.tier || scoreTier(score.value);
-  return `<button type="button" class="oura-score-strip-item oura-score-strip-${tier} oura-summary-nav" ${target}><em>${escapeHtml(label)}</em><strong>${score.value}</strong><small>${escapeHtml(tierLabel(tier))}</small></button>`;
-}
-
-function summaryTargetAttr(target) {
-  return `data-oura-summary-target="${escapeHtml(target)}" title="Open ${escapeHtml(target)} section"`;
-}
-
-function buildSleepModuleHtml(model) {
-  const phase = model.phase;
-  const sleepWindow = model.sleepWindow || {};
-  const phaseAsleep = phase ? asleepDurationFromPhase(phase) : null;
-  const duration = sleepWindow.asleep || phaseAsleep || null;
-  const headline = duration || (model.sleepScore?.present ? `Score ${model.sleepScore.value}` : null);
-  const inBed = sleepWindow.in_bed || null;
-  if (!headline && !phase && !model.showPending) return "";
-  const sleepTimeline = phase
-    ? buildSleepTimelineHtml(phase, sleepWindow.start, sleepWindow.end, { className: "oura-sleep-chart", width: 640, height: 32, includeTotals: true })
-    : "";
-  const inBedHtml = inBed ? `<span>${escapeHtml(inBed)} in bed</span>` : "";
-  const suffix = duration ? " asleep" : "";
-  return `<section class="oura-sleep-module oura-summary-nav-surface" ${summaryTargetAttr("Sleep")} role="button" tabindex="0"><div class="oura-module-header"><div><span class="oura-kicker">Sleep</span><strong>${escapeHtml(headline || "Pending")}${suffix}</strong></div><div class="oura-sleep-meta">${inBedHtml}</div></div>${sleepTimeline || `<div class="oura-empty-chart">${model.sleepScore?.present ? "Waiting for sleep stages" : "Waiting for sleep data"}</div>`}</section>`;
-}
-
-function buildTimeAnchorsHtml(start, end) {
-  if (!start || !end) return "";
-  return `<div class="oura-stage-anchors" aria-label="In-bed window ${escapeHtml(start)} to ${escapeHtml(end)}"><span title="In bed">${escapeHtml(start)}</span><span title="Out of bed">${escapeHtml(end)}</span></div>`;
-}
-
-function buildSleepTimelineHtml(phase, start, end, { className, width, height, includeTotals = false } = {}) {
-  if (!phase) return "";
-  const chartClass = className || "oura-sleep-chart";
-  const chart = `<div class="${chartClass}">${buildSleepStageSvg(phase, { width: width || 640, height: height || 32 })}${buildTimeAnchorsHtml(start, end)}${buildSleepPhaseDerivedMarkersHtml(phase)}</div>`;
-  return includeTotals ? `${chart}${buildStageTotalsHtml(phase)}` : chart;
+  return picks;
 }
 
 function sleepPhaseDerivedMarkers(phase) {
@@ -2450,14 +2464,6 @@ function sleepPhaseDerivedMarkers(phase) {
   return markers;
 }
 
-function buildSleepPhaseDerivedMarkersHtml(phase) {
-  const markers = sleepPhaseDerivedMarkers(phase);
-  if (!markers.length) return "";
-  return `<div class="oura-stage-derived-markers" aria-hidden="true">${markers.map((marker) => (
-    `<span class="oura-stage-derived-marker oura-stage-derived-marker-${escapeHtml(marker.kind)}" style="left:${marker.pct.toFixed(2)}%" title="${escapeHtml(marker.label)}"></span>`
-  )).join("")}</div>`;
-}
-
 function renderSectionSummaryVisualizations() {
   renderSleepSectionSummaries();
   renderReadinessSectionSummaries();
@@ -2477,17 +2483,13 @@ function renderSleepSectionSummaries() {
       sectionStat("HRV", addUnitIfNumeric(parseTextValue(text, "HRV"), "ms")),
       sectionStat("RHR", addUnitIfNumeric(parseTextValue(text, "Resting HR"), "bpm")),
     ].filter(Boolean);
-    const stageChart = phase
-      ? buildSleepTimelineHtml(phase, start, end, { className: "oura-sleep-chart oura-sleep-chart-section", width: 640, height: 32, includeTotals: true })
-      : "";
     const score = parseTextValue(text, "Sleep Score");
     const quality = [
       sectionStat("Efficiency", parseTextValue(text, "Efficiency")),
       sectionStat("Latency", parseTextValue(text, "Latency")),
       sectionStat("Restless", parseTextValue(text, "Restless periods")),
     ].filter(Boolean);
-    if (!score && stats.length === 0 && !stageChart) return;
-    const html = `<section class="oura-section-card oura-section-card-sleep">${sectionHeaderHtml("Sleep", score)}${stageChart}${sectionStatsHtml(stats)}${sectionStatsHtml(quality, "oura-section-stats-secondary")}</section>`;
+    if (!score && stats.length === 0 && !phase) return;
     const view = buildSectionCardView({
       kind: "sleep",
       title: "Sleep",
@@ -2497,7 +2499,7 @@ function renderSleepSectionSummaries() {
         { type: "stats", stats },
         { type: "stats", stats: quality, className: "oura-section-stats-secondary" },
       ],
-    }, html);
+    });
     mountVisualization(container, "sleep-section", `${score}|${bedtime}|${stats.map((s) => s.value).join("|")}|${phase}`, view);
   });
 }
@@ -2515,7 +2517,6 @@ function renderReadinessSectionSummaries() {
       .sort((a, b) => a[1] - b[1])
       .slice(0, 3);
     if (!score && stats.length === 0 && drivers.length === 0) return;
-    const html = `<section class="oura-section-card oura-section-card-readiness">${sectionHeaderHtml("Readiness", score)}${sectionStatsHtml(stats)}${sectionDriverRowsHtml(drivers)}</section>`;
     const view = buildSectionCardView({
       kind: "readiness",
       title: "Readiness",
@@ -2524,7 +2525,7 @@ function renderReadinessSectionSummaries() {
         { type: "stats", stats },
         { type: "drivers", rows: drivers },
       ],
-    }, html);
+    });
     mountVisualization(container, "readiness-section", `${score}|${stats.map((s) => s.value).join("|")}|${JSON.stringify(drivers)}`, view);
   });
 }
@@ -2546,9 +2547,8 @@ function renderActivitySectionSummaries() {
       ? `<div class="oura-section-progress"><span style="width:${clamp((active / target) * 100, 0, 100).toFixed(1)}%"></span></div><div class="oura-section-progress-label">${active}/${target} kcal target</div>`
       : "";
     const loadRows = activityStackRows(text);
-    const loadHtml = durationStackHtml(loadRows);
-    if (!score && stats.length === 0 && !progress && !loadHtml) return;
-    const html = `<section class="oura-section-card oura-section-card-activity">${sectionHeaderHtml("Activity", score)}${sectionStatsHtml(stats)}${progress}${loadHtml}</section>`;
+    const hasLoad = durationStackParts(loadRows).length > 0;
+    if (!score && stats.length === 0 && !progress && !hasLoad) return;
     const view = buildSectionCardView({
       kind: "activity",
       title: "Activity",
@@ -2558,8 +2558,8 @@ function renderActivitySectionSummaries() {
         { type: "progress", active, target, label: "kcal target" },
         { type: "durationStack", rows: loadRows },
       ],
-    }, html);
-    mountVisualization(container, "activity-section", `${score}|${stats.map((s) => s.value).join("|")}|${active}|${target}|${loadHtml}`, view);
+    });
+    mountVisualization(container, "activity-section", `${score}|${stats.map((s) => s.value).join("|")}|${active}|${target}|${hasLoad}`, view);
   });
 }
 
@@ -2581,10 +2581,8 @@ function renderVitalsSectionSummaries() {
       sectionStat("Stress", stress),
     ].filter(Boolean);
     const loadRows = stressStackRows(text);
-    const loadHtml = durationStackHtml(loadRows);
-    const chartHtml = chartRows.map(chartRowHtml).join("");
-    if (stats.length === 0 && !loadHtml && chartRows.length === 0) return;
-    const html = `<section class="oura-section-card oura-section-card-vitals">${sectionHeaderHtml("Vitals", null)}${chartHtml}${sectionStatsHtml(stats)}${loadHtml}</section>`;
+    const hasLoad = durationStackParts(loadRows).length > 0;
+    if (stats.length === 0 && !hasLoad && chartRows.length === 0) return;
     const view = buildSectionCardView({
       kind: "vitals",
       title: "Vitals",
@@ -2594,17 +2592,9 @@ function renderVitalsSectionSummaries() {
         { type: "stats", stats },
         { type: "durationStack", rows: loadRows },
       ],
-    }, html);
-    mountVisualization(container, "vitals-section", `${JSON.stringify(stats)}|${JSON.stringify(chartRows)}|${loadHtml}`, view);
+    });
+    mountVisualization(container, "vitals-section", `${JSON.stringify(stats)}|${JSON.stringify(chartRows)}|${hasLoad}`, view);
   });
-}
-
-function sectionHeaderHtml(label, scoreValue) {
-  const score = firstNumber(scoreValue);
-  const scoreHtml = Number.isFinite(score)
-    ? `<div class="oura-section-score"><strong>${score}</strong><span>${escapeHtml(tierLabel(scoreTier(score)))}</span></div>`
-    : "";
-  return `<div class="oura-section-card-head"><span class="oura-section-title">${escapeHtml(label)}</span>${scoreHtml}</div>`;
 }
 
 function sectionStat(label, value) {
@@ -2612,14 +2602,8 @@ function sectionStat(label, value) {
   return { label, value: String(value) };
 }
 
-function sectionStatsHtml(stats, className = "") {
-  if (!stats?.length) return "";
-  const cls = className ? ` oura-section-stats ${className}` : " oura-section-stats";
-  return `<div class="${cls.trim()}">${stats.map((stat) => `<span><em>${escapeHtml(stat.label)}</em><strong>${escapeHtml(stat.value)}</strong></span>`).join("")}</div>`;
-}
-
-function buildSectionCardView(config, fallbackHtml) {
-  return reactView((React) => SectionCardComponent(React, config), fallbackHtml);
+function buildSectionCardView(config) {
+  return reactView((React) => SectionCardComponent(React, config));
 }
 
 function SectionCardComponent(React, { kind, title, score, parts = [] }) {
@@ -2723,14 +2707,6 @@ function DurationStackComponent(React, { rows }) {
   ]);
 }
 
-function sectionDriverRowsHtml(rows) {
-  if (!rows?.length) return "";
-  return `<div class="oura-section-drivers">${rows.map(([label, score]) => {
-    const width = clamp(score, 0, 100);
-    return `<div><span>${escapeHtml(label)}</span><i><b style="width:${width}%"></b></i><em>${score}</em></div>`;
-  }).join("")}</div>`;
-}
-
 function splitTimeRange(value) {
   const match = String(value || "").match(/(\d{1,2}:\d{2})\s*(?:-|->|to)\s*(\d{1,2}:\d{2})/i);
   return match ? [match[1], match[2]] : [null, null];
@@ -2762,19 +2738,11 @@ function activityStackRows(text) {
   ];
 }
 
-function activityStackHtml(text) {
-  return durationStackHtml(activityStackRows(text));
-}
-
 function stressStackRows(text) {
   return [
     ["High stress", parseDurationLine(text, "High stress"), "#8b7db8"],
     ["High recovery", parseDurationLine(text, "High recovery"), "#6aa695"],
   ];
-}
-
-function stressStackHtml(text) {
-  return durationStackHtml(stressStackRows(text));
 }
 
 function durationStackParts(rows) {
@@ -2789,38 +2757,8 @@ function durationStackParts(rows) {
   }));
 }
 
-function durationStackHtml(rows) {
-  const parts = durationStackParts(rows);
-  if (!parts.length) return "";
-  const segments = parts.map((part) => {
-    return `<span title="${escapeHtml(part.label)}" style="width:${part.pct.toFixed(2)}%;background:${part.color}"></span>`;
-  }).join("");
-  const legend = parts.map((part) => `<em><i style="background:${part.color}"></i>${escapeHtml(part.label)} ${formatComponentDuration(part.seconds)}</em>`).join("");
-  return `<div class="oura-section-stack">${segments}</div><div class="oura-section-stack-legend">${legend}</div>`;
-}
-
-function stackLegendHtml(rows, stackClass = "oura-stack", legendClass = "oura-component-legend", segmentClass = "oura-stack-segment", legendUsesEm = false) {
-  const parts = durationStackParts(rows);
-  if (!parts.length) return "";
-  const segments = parts.map((part) => (
-    `<span class="${segmentClass}" title="${escapeHtml(part.label)}" style="width:${part.pct.toFixed(2)}%;background:${part.color}"></span>`
-  )).join("");
-  const legend = parts.map((part) => {
-    const inner = `<i style="background:${part.color}"></i>${escapeHtml(part.label)} ${formatComponentDuration(part.seconds)}`;
-    return legendUsesEm ? `<em>${inner}</em>` : `<span>${inner}</span>`;
-  }).join("");
-  return `<div class="${stackClass}">${segments}</div><div class="${legendClass}">${legend}</div>`;
-}
-
 function StackLegendView(rows, options = {}) {
-  const fallbackHtml = stackLegendHtml(
-    rows,
-    options.stackClass || "oura-stack",
-    options.legendClass || "oura-component-legend",
-    options.segmentClass || "oura-stack-segment",
-    Boolean(options.legendUsesEm),
-  );
-  return reactView((React) => StackLegendComponent(React, { rows, ...options }), fallbackHtml);
+  return reactView((React) => StackLegendComponent(React, { rows, ...options }));
 }
 
 function StackLegendComponent(React, { rows, stackClass = "oura-stack", legendClass = "oura-component-legend", segmentClass = "oura-stack-segment", legendUsesEm = false }) {
@@ -2846,8 +2784,8 @@ function StackLegendComponent(React, { rows, stackClass = "oura-stack", legendCl
   ]);
 }
 
-function ContributorListView(rows, fallbackHtml) {
-  return reactView((React) => ContributorListComponent(React, { rows }), fallbackHtml);
+function ContributorListView(rows) {
+  return reactView((React) => ContributorListComponent(React, { rows }));
 }
 
 function ContributorListComponent(React, { rows }) {
@@ -2862,8 +2800,8 @@ function ContributorListComponent(React, { rows }) {
   )));
 }
 
-function StressView(model, fallbackHtml) {
-  return reactView((React) => StressComponent(React, model), fallbackHtml);
+function StressView(model) {
+  return reactView((React) => StressComponent(React, model));
 }
 
 function StressComponent(React, { state, rows }) {
@@ -2874,8 +2812,8 @@ function StressComponent(React, { state, rows }) {
   ].filter(Boolean));
 }
 
-function TemperatureView(model, fallbackHtml) {
-  return reactView((React) => TemperatureComponent(React, model), fallbackHtml);
+function TemperatureView(model) {
+  return reactView((React) => TemperatureComponent(React, model));
 }
 
 function TemperatureComponent(React, { deviation, trend, marker }) {
@@ -2894,8 +2832,8 @@ function TemperatureComponent(React, { deviation, trend, marker }) {
   ]);
 }
 
-function OxygenView(model, fallbackHtml) {
-  return reactView((React) => OxygenComponent(React, model), fallbackHtml);
+function OxygenView(model) {
+  return reactView((React) => OxygenComponent(React, model));
 }
 
 function OxygenComponent(React, { spo2, bdi, status }) {
@@ -2913,9 +2851,9 @@ function OxygenComponent(React, { spo2, bdi, status }) {
   ]);
 }
 
-function HealthChipsView(chips, fallbackHtml) {
+function HealthChipsView(chips) {
   const data = Array.isArray(chips) ? { chips, contributors: [] } : chips;
-  return reactView((React) => HealthChipsComponent(React, data), fallbackHtml);
+  return reactView((React) => HealthChipsComponent(React, data));
 }
 
 function HealthChipsComponent(React, { chips, contributors = [] }) {
@@ -2933,38 +2871,6 @@ function HealthChipsComponent(React, { chips, contributors = [] }) {
       ContributorListComponent(React, { rows: contributors }),
     ]) : null,
   ].filter(Boolean));
-}
-
-function buildRecoveryActivityBandHtml(model) {
-  const recovery = buildRecoveryHtml(model);
-  const activity = buildActivitySummaryHtml(model);
-  if (!recovery && !activity) return "";
-  return `<section class="oura-context-band">${[recovery, activity].filter(Boolean).join("")}</section>`;
-}
-
-function buildRecoveryHtml(model) {
-  const stats = [model.hrv, model.rhr].filter((s) => s?.present || model.showPending);
-  if (stats.length === 0) return "";
-  return `<div class="oura-recovery-row oura-summary-nav-surface" role="button" tabindex="0" ${summaryTargetAttr("Readiness")}><span class="oura-row-label">Recovery physiology</span>${stats.map((stat) => {
-    if (!stat.present) return `<button type="button" class="oura-recovery-metric oura-metric-pending oura-summary-nav" ${summaryTargetAttr("Sleep")}><em>${escapeHtml(stat.label)}</em><strong>—</strong></button>`;
-    const delta = stat.delta ? `<small>${formatPlainDelta(stat.delta)} vs 7d</small>` : "";
-    return `<button type="button" class="oura-recovery-metric oura-summary-nav" ${summaryTargetAttr("Sleep")}><em>${escapeHtml(stat.label)}</em><strong>${escapeHtml(stat.value)}</strong>${delta}</button>`;
-  }).join("")}</div>`;
-}
-
-function buildActivitySummaryHtml(model) {
-  const activity = model.activity || {};
-  const score = model.activityScore;
-  const stepsRaw = activity.steps ?? model.steps?.raw;
-  const scoreValue = activity.score ?? score?.value;
-  const active = activity.active_kcal;
-  const target = activity.target_kcal;
-  if (![stepsRaw, scoreValue, active, target].some((v) => v != null) && !model.showPending) return "";
-  const steps = Number.isFinite(Number(stepsRaw)) ? `${Math.round(Number(stepsRaw)).toLocaleString("en-US")} steps` : "Steps pending";
-  const progress = Number.isFinite(Number(active)) && Number.isFinite(Number(target)) && Number(target) > 0
-    ? `<div class="oura-activity-progress"><span style="width:${clamp((Number(active) / Number(target)) * 100, 0, 100).toFixed(1)}%"></span></div><small>${Math.round(Number(active))}/${Math.round(Number(target))} kcal</small>`
-    : "";
-  return `<button type="button" class="oura-activity-row oura-summary-nav" ${summaryTargetAttr("Activity")}><span class="oura-row-label">Activity today</span><strong>${escapeHtml(steps)}</strong>${progress}</button>`;
 }
 
 function tierLabel(tier) {
@@ -3008,22 +2914,6 @@ function formatSyncedAt(date) {
   if (diffHours < 24) return `${Math.round(diffHours)}h ago`;
   if (diffHours < 24 * 7) return `${Math.round(diffHours / 24)}d ago`;
   return new Date(date).toLocaleDateString();
-}
-
-function renderSleepStageVisualizations() {
-  selectOuraBlocks("oura-viz-sleep-stages").forEach((container) => {
-    Array.from(container.children)
-      .filter((child) => child.classList?.contains("oura-component") && child.dataset.ouraKind === "sleep-stages")
-      .forEach((child) => child.remove());
-  });
-}
-
-function buildStageTotalsHtml(phase) {
-  const parts = sleepStageTotalItems(phase)
-    .map(({ label, className, duration }) => (
-      `<span><i class="oura-stage-dot ${className}"></i>${escapeHtml(label)} ${escapeHtml(duration)}</span>`
-    )).join("");
-  return parts ? `<div class="oura-stage-totals">${parts}</div>` : "";
 }
 
 function sleepStageTotalItems(phase) {
@@ -3094,11 +2984,7 @@ function renderContributorVisualizations() {
     if (shouldSkipNestedSummaryViz(container, "oura-viz-contributors")) return;
     const rows = parseContributorScores(blockText(container));
     if (rows.length === 0) return;
-    const html = `<div class="oura-contrib-list">${rows.map(([label, score]) => {
-      const width = clamp(score, 0, 100);
-      return `<div class="oura-contrib-item"><div class="oura-contrib-label">${escapeHtml(label)}</div><div class="oura-contrib-track" aria-hidden="true"><span class="oura-contrib-fill" style="width:${width}%"></span></div><div class="oura-contrib-score">${score}</div></div>`;
-    }).join("")}</div>`;
-    mountVisualization(container, "contributors", JSON.stringify(rows), ContributorListView(rows, html));
+    mountVisualization(container, "contributors", JSON.stringify(rows), ContributorListView(rows));
   });
 }
 
@@ -3111,9 +2997,7 @@ function renderStressVisualizations() {
     const rows = stressStackRows(text);
     const parts = durationStackParts(rows);
     if (!state && parts.length === 0) return;
-    const stack = stackLegendHtml(rows, "oura-stack oura-stress-stack", "oura-component-legend", "oura-stack-segment", false);
-    const stateChip = state ? `<div class="oura-state-chip">${escapeHtml(state)}</div>` : "";
-    mountVisualization(container, "stress", JSON.stringify({ state, parts }), StressView({ state, rows }, `${stateChip}${stack}`));
+    mountVisualization(container, "stress", JSON.stringify({ state, parts }), StressView({ state, rows }));
   });
 }
 
@@ -3124,9 +3008,7 @@ function renderTemperatureVisualizations() {
     const trend = parseSignedTemperature(text, "Temperature trend");
     if (!Number.isFinite(deviation) && !Number.isFinite(trend)) return;
     const marker = Number.isFinite(deviation) ? clamp(((deviation + 1.5) / 3) * 100, 0, 100) : 50;
-    const trendHtml = Number.isFinite(trend) ? `<span>trend ${formatSignedNumber(trend, 2)}°C</span>` : "";
-    const html = `<div class="oura-temp-viz"><div class="oura-temp-track"><i class="oura-temp-zero"></i><span style="left:${marker.toFixed(1)}%"></span></div><div class="oura-temp-labels"><span>-1.5°C</span><strong>${Number.isFinite(deviation) ? formatSignedNumber(deviation, 2) + "°C" : "—"}</strong><span>+1.5°C</span>${trendHtml}</div></div>`;
-    mountVisualization(container, "temperature", JSON.stringify({ deviation, trend }), TemperatureView({ deviation, trend, marker }, html));
+    mountVisualization(container, "temperature", JSON.stringify({ deviation, trend }), TemperatureView({ deviation, trend, marker }));
   });
 }
 
@@ -3137,8 +3019,7 @@ function renderOxygenVisualizations() {
     const bdi = Number(findMetricLine(text, "Breathing disturbance index").match(/([0-9.]+)/)?.[1]);
     if (!Number.isFinite(spo2) && !Number.isFinite(bdi)) return;
     const status = Number.isFinite(bdi) ? oxygenStatus(bdi) : "Recorded";
-    const html = `<div class="oura-oxygen-viz"><span><em>SpO2</em><strong>${Number.isFinite(spo2) ? `${spo2.toFixed(spo2 % 1 === 0 ? 0 : 1)}%` : "—"}</strong></span><span><em>Breathing disturbances</em><strong>${Number.isFinite(bdi) ? bdi : "—"}</strong></span><b>${escapeHtml(status)}</b></div>`;
-    mountVisualization(container, "oxygen", JSON.stringify({ spo2, bdi, status }), OxygenView({ spo2, bdi, status }, html));
+    mountVisualization(container, "oxygen", JSON.stringify({ spo2, bdi, status }), OxygenView({ spo2, bdi, status }));
   });
 }
 
@@ -3180,15 +3061,8 @@ function renderMyHealthVisualizations() {
       ["Stress", firstNumber(parseTextValue(text, "Stress"))],
     ].filter(([, value]) => Number.isFinite(value));
     if (chips.length === 0 && contributors.length === 0) return;
-    const chipHtml = chips.length ? `<div class="oura-health-chips">${chips.map(([label, value]) => (
-      `<span class="oura-health-chip"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></span>`
-    )).join("")}</div>` : "";
-    const contribHtml = contributors.length ? `<div class="oura-health-contributors"><div class="oura-health-contributors-title">Resilience contributors</div>${contributors.map(([label, value]) => (
-      `<div class="oura-contrib-item"><div class="oura-contrib-label">${escapeHtml(label)}</div><div class="oura-contrib-track" aria-hidden="true"><span class="oura-contrib-fill" style="width:${clamp(value, 0, 100)}%"></span></div><div class="oura-contrib-score">${value}</div></div>`
-    )).join("")}</div>` : "";
-    const html = `<div class="oura-health-panel">${chipHtml}${contribHtml}</div>`;
     const model = { chips, contributors };
-    mountVisualization(container, "my-health", JSON.stringify(model), HealthChipsView(model, html));
+    mountVisualization(container, "my-health", JSON.stringify(model), HealthChipsView(model));
   });
 }
 
@@ -3525,33 +3399,6 @@ function computeDelta(value, baseline, baselineKey) {
   };
 }
 
-function scoreChip(score) {
-  if (!score.present) {
-    return `<span class="oura-score-chip oura-score-chip-pending"><span>${escapeHtml(score.label)}</span><strong>—</strong></span>`;
-  }
-  const tier = score.tier || "unknown";
-  const delta = score.delta ? formatDeltaSubLabel(score.delta) : "";
-  const worstHtml = score.worst.length > 0
-    ? `<div class="oura-chip-worst">${score.worst.map(([l, n]) => `<span>${escapeHtml(l)} ${n}</span>`).join(" / ")}</div>`
-    : "";
-  return `<span class="oura-score-chip oura-score-chip-${tier}"><span>${escapeHtml(score.label)}</span><strong>${score.value}</strong>${delta}</span>${worstHtml}`;
-}
-
-function statPill(stat) {
-  if (!stat.present) {
-    return `<span class="oura-stat-pill oura-stat-pill-pending"><span>${escapeHtml(stat.label)}</span><strong>—</strong></span>`;
-  }
-  const delta = stat.delta ? formatDeltaSubLabel(stat.delta) : "";
-  return `<span class="oura-stat-pill"><span>${escapeHtml(stat.label)}</span><strong>${escapeHtml(stat.value)}</strong>${delta}</span>`;
-}
-
-function formatDeltaSubLabel(delta) {
-  if (!delta) return "";
-  const cls = delta.significant ? "oura-chip-delta oura-chip-delta-significant" : "oura-chip-delta";
-  const absDiff = Math.abs(delta.diff);
-  return `<em class="${cls}" title="vs 7d baseline">${delta.arrow}${absDiff}</em>`;
-}
-
 function parseContributorScores(text) {
   const rows = [];
   const seen = new Set();
@@ -3573,12 +3420,6 @@ function parseTextValue(text, label) {
   const match = line.match(new RegExp(`${escaped}::?\\s*(.+?)(?=\\s+(?:[A-Z][\\w ]{2,30}::|#\\.)|$)`, "i"));
   if (!match) return null;
   return match[1].trim().replace(/\s+#\.[A-Za-z][-\w]*/g, "") || null;
-}
-
-function chartWithValueLabels(svg, labels) {
-  if (!svg) return "";
-  const [left, center, right] = labels.map((label) => escapeHtml(label || ""));
-  return `<div class="oura-chart-with-labels">${svg}<div class="oura-chart-labels"><span>${left}</span><span>${center}</span><span>${right}</span></div></div>`;
 }
 
 function buildScoreSparklineSvg(values, { width = 420, height = 54, stroke = "#27789d" } = {}) {
@@ -3632,8 +3473,7 @@ function formatChartValue(value, unit = "") {
 }
 
 function chartRowsView(rows) {
-  const fallbackHtml = rows.map(chartRowHtml).join("");
-  return reactView((React) => ChartRowsComponent(React, { rows }), fallbackHtml);
+  return reactView((React) => ChartRowsComponent(React, { rows }));
 }
 
 function ChartRowsComponent(React, { rows }) {
@@ -3688,41 +3528,6 @@ function rangeRowData(label, summary, unit, color) {
   return { type: "range", label, summary, unit, color };
 }
 
-function chartRowHtml(row) {
-  if (row.type === "series") return seriesRow(row.label, row.values, row.unit, row.color);
-  return rangeRow(row.label, row.summary, row.unit, row.color);
-}
-
-function seriesRow(label, values, unit, color) {
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const avg = values.reduce((sum, n) => sum + n, 0) / values.length;
-  const latest = values[values.length - 1];
-  const svg = chartWithValueLabels(
-    unit === "score"
-      ? buildScoreSparklineSvg(values, { width: 520, height: 48, stroke: color })
-      : buildSparklineSvg(values, { width: 520, height: 48, stroke: color, fill: `${color}1a` }),
-    [
-      `start ${formatChartValue(values[0], unit)}`,
-      `range ${formatChartValue(min, unit)}-${formatChartValue(max, unit)}`,
-      `latest ${formatChartValue(latest, unit)}`,
-    ],
-  );
-  return `<div class="oura-component-row"><div class="oura-component-label">${escapeHtml(label)}</div><div class="oura-component-chart">${svg}</div><div class="oura-component-stat">${avg.toFixed(1)} ${escapeHtml(unit)} avg<br><span>${formatChartValue(min, unit)}-${formatChartValue(max, unit)}</span></div></div>`;
-}
-
-function rangeRow(label, summary, unit, color) {
-  const svg = chartWithValueLabels(
-    buildRangeBarSvg(summary, { width: 520, height: 28, stroke: color }),
-    [
-      `min ${formatChartValue(summary.min, unit)}`,
-      `avg ${formatChartValue(summary.avg, unit)}`,
-      `max ${formatChartValue(summary.max, unit)}`,
-    ],
-  );
-  return `<div class="oura-component-row"><div class="oura-component-label">${escapeHtml(label)}</div><div class="oura-component-chart">${svg}</div><div class="oura-component-stat">${summary.avg.toFixed(1)} ${escapeHtml(unit)} avg<br><span>${formatChartValue(summary.min, unit)}-${formatChartValue(summary.max, unit)}</span></div></div>`;
-}
-
 function formatComponentDuration(seconds) {
   const totalMin = Math.round(seconds / 60);
   const h = Math.floor(totalMin / 60);
@@ -3733,7 +3538,6 @@ function formatComponentDuration(seconds) {
 function mountVisualization(container, kind, signature, view, options = {}) {
   const existing = Array.from(container.children)
     .find((child) => child.classList?.contains("oura-component") && child.dataset.ouraKind === kind);
-  const fallbackHtml = htmlFromView(view) || "";
   if (existing?.dataset.ouraSignature === signature) {
     applyVisualizationMetadata(existing, options);
     if (kind === "summary") {
@@ -3754,7 +3558,7 @@ function mountVisualization(container, kind, signature, view, options = {}) {
   el.dataset.ouraKind = kind;
   el.dataset.ouraSignature = signature;
   applyVisualizationMetadata(el, options);
-  if (!renderReactView(el, view)) el.innerHTML = fallbackHtml;
+  if (!renderReactView(el, view)) el.innerHTML = VISUALIZATION_LOADING_FALLBACK;
   main.insertAdjacentElement("afterend", el);
   if (kind === "summary") {
     markSummaryEmbedHost(container);
@@ -4187,7 +3991,6 @@ function createSettingsPanel(extensionAPI) {
 
 const onload = async ({ extensionAPI }) => {
   runtime.extensionAPI = extensionAPI;
-  injectExtensionCss();
   createSettingsPanel(extensionAPI);
   const settings = readSettings(extensionAPI);
   registerCalloutIfNeeded(settings);
@@ -4229,7 +4032,6 @@ const onunload = () => {
   stopSummaryNavigation();
   unregisterSlashCommands();
   unregisterCallout();
-  removeExtensionCss();
   delete window.__ouraRoamExtension;
   runtime.extensionAPI = null;
   runtime.syncInProgress = false;
