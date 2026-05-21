@@ -3736,7 +3736,10 @@ function mountVisualization(container, kind, signature, view, options = {}) {
   const fallbackHtml = htmlFromView(view) || "";
   if (existing?.dataset.ouraSignature === signature) {
     applyVisualizationMetadata(existing, options);
-    if (kind === "summary") wireSummaryNavigation(existing);
+    if (kind === "summary") {
+      markSummaryEmbedHost(container);
+      wireSummaryNavigation(existing);
+    }
     return;
   }
   if (existing) {
@@ -3753,13 +3756,34 @@ function mountVisualization(container, kind, signature, view, options = {}) {
   applyVisualizationMetadata(el, options);
   if (!renderReactView(el, view)) el.innerHTML = fallbackHtml;
   main.insertAdjacentElement("afterend", el);
-  if (kind === "summary") wireSummaryNavigation(el);
+  if (kind === "summary") {
+    markSummaryEmbedHost(container);
+    wireSummaryNavigation(el);
+  }
 }
 
 function applyVisualizationMetadata(el, options = {}) {
   if (options.dayISO) {
     el.dataset.ouraDayIso = options.dayISO;
   }
+}
+
+function markSummaryEmbedHost(container) {
+  if (!container) return;
+  let node = container.parentElement;
+  let insideEmbed = false;
+  while (node && node !== document.body) {
+    if (
+      node.classList?.contains("rm-embed-container")
+      || node.classList?.contains("rm-embed-inner-block-hide")
+      || node.classList?.contains("rm-embed-margin-action")
+    ) {
+      node.classList.add("oura-summary-embed-host");
+      insideEmbed = true;
+    }
+    node = node.parentElement;
+  }
+  if (insideEmbed) container.classList.add("oura-summary-embed-source");
 }
 
 function wireSummaryNavigation(component) {

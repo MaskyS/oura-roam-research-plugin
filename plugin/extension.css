@@ -92,6 +92,32 @@
   background: rgba(39, 120, 157, 0.04);
 }
 
+/* Daily Note embeds use Roam block embeds so the source tree remains real Roam
+ * content and the component can still navigate to sibling sections. This class
+ * is added only to embed wrappers that contain an Oura summary component.
+ */
+.oura-summary-embed-host,
+.oura-summary-embed-host .rm-embed-container,
+.oura-summary-embed-host .rm-embed-inner-block-hide {
+  border-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.oura-summary-embed-host.rm-embed-container,
+.oura-summary-embed-host.rm-embed-inner-block-hide {
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+.roam-block-container.oura-summary-embed-source > .rm-block-main {
+  display: none !important;
+}
+
+.roam-block-container.oura-summary-embed-source > .oura-component-summary {
+  margin-top: 0;
+}
+
 /* --- 5. Custom callout type registered as [!oura] ---
  */
 .rm-callout--oura {
